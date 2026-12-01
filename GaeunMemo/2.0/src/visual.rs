@@ -561,7 +561,7 @@ pub fn notesnap(data: &str, outdir: &str) {
 
 /// Reads what a top-level window holds right now (its DWM surface, children included)
 /// through its window DC — only meaningful for a window that is on a screen.
-fn grab(h: HWND) -> (i32, i32, Vec<u32>) {
+pub fn grab(h: HWND) -> (i32, i32, Vec<u32>) {
     unsafe {
         let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
         GetClientRect(h, &mut rc);

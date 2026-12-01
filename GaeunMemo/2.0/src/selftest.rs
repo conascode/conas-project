@@ -295,6 +295,7 @@ pub fn run(out: &str) {
     ime_check(&mut t);
     enter_check(&mut t);
     click_below_check(&mut t);
+    placeholder_check(&mut t);
     pic_resize_check(&mut t);
     tall_picture_and_close_size_check(&mut t);
 
@@ -662,6 +663,87 @@ fn click_below_check(t: &mut T) {
         on_text.0 < 3 && below == (end, end) && after.trim_end_matches('\n') == text && after.len() > text.len(),
         format!("on text {on_text:?}, below {below:?}, after Enter {:?}", after.replace('\n', "|")),
     );
+    app::close_note(id);
+    pump();
+}
+
+/// User report 2026-12-01 (third time): in an empty note, each Enter slid the "메모"
+/// placeholder one line down. Real pixels of a DWM-cloaked on-screen note (never shown, never
+/// focused): after three Enters nothing but paper below the first line; after a typed
+/// character no placeholder pixels next to it.
+fn placeholder_check(t: &mut T) {
+    use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DwmSetWindowAttribute};
+    let id = app::add("", "", Some(1), 60_000);
+    app::open_note(id, Some((-15000, -15000)), false);
+    pump();
+    let h = app::window_of(id).unwrap();
+    let on: i32 = 1;
+    let mut cloaked: u32 = 0;
+    unsafe {
+        DwmSetWindowAttribute(h, 13 /* DWMWA_CLOAK */, &on as *const i32 as *const _, 4);
+        DwmGetWindowAttribute(h, 14 /* DWMWA_CLOAKED */, &mut cloaked as *mut u32 as *mut _, 4);
+    }
+    let name = "empty note: Enter keeps the \"메모\" placeholder on the first line; typing removes it (screen pixels)";
+    if cloaked == 0 {
+        t.check(name, false, "could not cloak the window: not put on the screen".into());
+        app::close_note(id);
+        pump();
+        return;
+    }
+    unsafe { SetWindowPos(h, HWND_BOTTOM, 120, 120, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE) };
+    for _ in 0..10 {
+        pump();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let b = note::body_of(h);
+    let dpi = unsafe { GetDpiForWindow(h) } as f64;
+    let paper = crate::theme::pal(app::theme()).paper;
+    let paper_bgrx = ((paper & 0xFF) << 16) | (paper & 0xFF00) | ((paper >> 16) & 0xFF);
+    let mut br = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    let mut nr = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    unsafe {
+        GetWindowRect(b, &mut br);
+        GetWindowRect(h, &mut nr);
+    }
+    let (bx, by) = (br.left - nr.left, br.top - nr.top);
+    let line = (14.0 * 1.6 * dpi / 96.0).round() as i32;
+    // non-paper pixels in body rows [y0, y1) and columns [x0, x1) (client px of the body)
+    let ink = |img: &[u32], w: i32, x0: i32, x1: i32, y0: i32, y1: i32| {
+        let mut n = 0;
+        for y in (by + y0).max(0)..(by + y1).min(img.len() as i32 / w) {
+            for x in (bx + x0).max(0)..(bx + x1).min(w) {
+                if img[(y * w + x) as usize] & 0xFFFFFF != paper_bgrx {
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+    let key = |k: u32, ch: u16| unsafe {
+        SendMessageW(b, WM_KEYDOWN, k as usize, 0x001C_0001);
+        SendMessageW(b, WM_CHAR, ch as usize, 0x001C_0001);
+        SendMessageW(b, WM_KEYUP, k as usize, 0xC01C_0001u32 as isize);
+        pump();
+    };
+    let text_w = (br.right - br.left) - (30.0 * dpi / 96.0) as i32;
+    let (w, _, first) = crate::visual::grab(h);
+    let top_before = ink(&first, w, 0, text_w, 0, line + 4);
+    for _ in 0..3 {
+        key(VK_RETURN as u32, 0x0D);
+    }
+    let (w, _, after) = crate::visual::grab(h);
+    let top_after = ink(&after, w, 0, text_w, 0, line + 4);
+    let below = ink(&after, w, 0, text_w, line + 6, 5 * line);
+    // a character typed on the fourth line: the placeholder goes, also from the first line
+    key(0x41, '가' as u16);
+    let (w, _, typed) = crate::visual::grab(h);
+    let top_typed = ink(&typed, w, 0, text_w, 0, line + 4);
+    t.check(
+        name,
+        top_before > 0 && top_after > 0 && below == 0 && top_typed == 0,
+        format!("first line ink {top_before} → {top_after} after 3 Enters, below it {below}; after typing, first line {top_typed}"),
+    );
+    unsafe { SetWindowPos(h, std::ptr::null_mut(), -15000, -15000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
     app::close_note(id);
     pump();
 }

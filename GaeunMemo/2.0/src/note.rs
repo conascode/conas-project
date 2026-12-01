@@ -1310,6 +1310,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_COMMAND => {
             let code = ((wp >> 16) & 0xFFFF) as u32;
             if lp as HWND == s.body && code == EN_CHANGE {
+                body::sync_placeholder(s.body);
                 let c0 = crate::metrics::prof_start();
                 on_body_change(s);
                 crate::metrics::prof_add(4, c0);

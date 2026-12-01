@@ -422,6 +422,16 @@ pub fn below_text(h: HWND, _x: i32, y: i32) -> bool {
     ok && y > py
 }
 
+/// Nothing but white space and line breaks, no picture (v1.1: `plain().trim() === ''` and no
+/// `img`). Long bodies are not blank without reading them.
+pub fn is_blank(h: HWND) -> bool {
+    let Some(d) = tdoc(h) else { return true };
+    if story_len(&d) > 4096 {
+        return false;
+    }
+    story_text(&d).iter().all(|&u| u != OBJ && char::from_u32(u as u32).is_some_and(char::is_whitespace))
+}
+
 /// Test helper: the selection as (start, end).
 pub fn selection(h: HWND) -> (i32, i32) {
     get_sel(h)

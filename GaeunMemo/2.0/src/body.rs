@@ -104,6 +104,8 @@ const PROP_BAR: &str = "gm_bar";
 const PROP_VISW: &str = "gm_visw";
 /// right edge of the window region last set (to skip setting the same one again)
 const PROP_CLIP: &str = "gm_clip";
+/// the body showed the "메모" placeholder after its last change (`sync_placeholder`)
+const PROP_BLANK: &str = "gm_blank";
 
 /// Clips the body so that nothing of its system scroll bar shows: while the bar is there the
 /// region ends where it starts (the v1.1 bar window covers the rest of the edge); without it
@@ -240,9 +242,30 @@ pub fn paint_to(h: HWND, dc: HDC, locked: bool) {
 
 /// No text and no picture. One line of length 0 — O(1), unlike `GetWindowTextLength`, which
 /// RichEdit answers by walking the whole text (it ran on every paint: P6 typing profile).
+/// v1.1 syncEmpty: nothing but white space (line breaks too) and no picture.
 fn is_empty(h: HWND) -> bool {
+    if is_rich(h) {
+        return crate::richedit::is_blank(h);
+    }
     unsafe { SendMessageW(h, windows_sys::Win32::UI::Controls::EM_GETLINECOUNT, 0, 0) <= 1 && SendMessageW(h, windows_sys::Win32::UI::Controls::EM_LINELENGTH, 0, 0) == 0 }
 }
+
+/// After a change of the text (EN_CHANGE): while the placeholder shows, or when it just went
+/// away, the whole body is drawn again at once. RichEdit moves the pixels of the lines it
+/// shifts (Enter on the first line shifts it down), our placeholder's pixels with them — the
+/// "메모" placeholder slid down one line per Enter (user report 2026-12-01).
+pub fn sync_placeholder(h: HWND) {
+    if h.is_null() || !is_rich(h) {
+        return;
+    }
+    let blank = is_empty(h);
+    let was = prop(h, PROP_BLANK) != 0;
+    set_prop(h, PROP_BLANK, blank as isize);
+    if blank || was {
+        unsafe { RedrawWindow(h, std::ptr::null(), std::ptr::null_mut(), RDW_INVALIDATE | RDW_UPDATENOW) };
+    }
+}
+
 
 /// "메모" placeholder of an empty body (.body.is-empty::before).
 fn placeholder(h: HWND, dc: HDC, locked: bool) {
@@ -257,7 +280,10 @@ fn placeholder(h: HWND, dc: HDC, locked: bool) {
         let f = gfx::font(FontSpec::px(size * 10), dpi);
         let lh = (size as f32 * 1.6 * dpi as f32 / 96.0).round() as i32;
         let fh = gfx::line_h(dc, f);
-        fr.top += (lh - fh) / 2;
+        // on the first line (v1.1 ::before), which moves up when blank lines scroll the body
+        let mut sp = POINT { x: 0, y: 0 };
+        SendMessageW(h, 0x04DD /* EM_GETSCROLLPOS */, 0, &mut sp as *mut _ as isize);
+        fr.top += (lh - fh) / 2 - sp.y;
         gfx::text(dc, &ws("메모"), &fr, f, pal(app::theme()).muted, DT_SINGLELINE | DT_TOP | DT_LEFT);
     }
 }
@@ -856,7 +882,7 @@ unsafe extern "system" fn body_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _
         }
         WM_NCDESTROY => {
             RemoveWindowSubclass(h, Some(body_proc), 7);
-            for k in [PROP_LOCKED, PROP_FONT, PROP_KIND, PROP_WHEEL, PROP_BAR, PROP_VISW, PROP_CLIP] {
+            for k in [PROP_LOCKED, PROP_FONT, PROP_KIND, PROP_WHEEL, PROP_BAR, PROP_VISW, PROP_CLIP, PROP_BLANK] {
                 RemovePropW(h, wide(k).as_ptr());
             }
         }
