@@ -273,6 +273,11 @@ pub unsafe fn state_of<'a>(hwnd: HWND) -> Option<&'a mut NoteState> {
     (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut NoteState).as_mut()
 }
 
+/// An IME composition is open in the note's body (selftest).
+pub fn composing_of(hwnd: HWND) -> bool {
+    body::composing(body_of(hwnd))
+}
+
 pub fn body_of(hwnd: HWND) -> HWND {
     unsafe { state_of(hwnd).map(|s| s.body).unwrap_or(std::ptr::null_mut()) }
 }
@@ -736,7 +741,10 @@ fn serialize(s: &mut NoteState) {
 
 fn serialize_inner(s: &mut NoteState) {
     let (html, text) = if cfg().body == crate::body::BodyKind::RichEdit {
-        crate::rich::stored(&crate::richedit::save(s.body))
+        // a stream-out would end an open IME composition: the Korean IME then commits each
+        // jamo by itself ("ㅇㅏㄴㄴㅕㅇ" for "안녕", P7 user report) — TOM reads leave it open
+        let doc = if body::composing(s.body) { crate::richedit::save_tom(s.body) } else { crate::richedit::save(s.body) };
+        crate::rich::stored(&doc)
     } else {
         (String::new(), String::from_utf16_lossy(&body::plain(s.body)).replace("\r\n", "\n").replace('\r', "\n"))
     };
@@ -1115,6 +1123,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     body::set_font_size(s.body, n.font_size);
                     trace(4, tf.elapsed().as_secs_f64() * 1000.0);
                     s.pic_width = crate::richedit::text_css_width(s.body);
+                    // typing in a just-opened note continues the text, not starts it
+                    crate::richedit::caret_to_end(s.body);
                 }
                 body::set_locked(s.body, n.locked);
                 if rich {

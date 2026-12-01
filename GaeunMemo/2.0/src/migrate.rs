@@ -238,7 +238,9 @@ pub struct Source {
 pub fn sha256(bytes: &[u8]) -> String {
     use windows_sys::Win32::Security::Cryptography::{BCryptHash, BCRYPT_SHA256_ALG_HANDLE};
     let mut out = [0u8; 32];
-    let r = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, std::ptr::null(), 0, bytes.as_ptr(), bytes.len() as u32, out.as_mut_ptr(), 32) };
+    // an empty slice's pointer is not an address: Windows gets a null pointer for no bytes
+    let input = if bytes.is_empty() { std::ptr::null() } else { bytes.as_ptr() };
+    let r = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, std::ptr::null(), 0, input, bytes.len() as u32, out.as_mut_ptr(), 32) };
     if r != 0 {
         return String::new();
     }
@@ -595,5 +597,11 @@ mod tests {
     #[test]
     fn sha256_of_abc() {
         assert_eq!(sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+
+    #[test]
+    fn sha256_of_nothing() {
+        // an empty notes.json: no dangling pointer to Windows, the standard empty digest
+        assert_eq!(sha256(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
     }
 }

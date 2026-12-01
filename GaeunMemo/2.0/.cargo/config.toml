@@ -1,0 +1,4 @@
+# P7 (report §18 AC-B1, no external runtime): the C runtime is linked into the exe, so a PC
+# without the Visual C++ redistributable runs it (VCRUNTIME140.dll / api-ms-win-crt-*).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

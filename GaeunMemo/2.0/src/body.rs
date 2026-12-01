@@ -464,6 +464,23 @@ pub fn font_size(h: HWND) -> u8 {
 }
 
 /// Formatting changed without a text change (no EN_CHANGE for that): the note saves it.
+/// An IME composition is open in `h` (a Hangul syllable still being put together).
+pub fn composing(h: HWND) -> bool {
+    use windows_sys::Win32::UI::Input::Ime::{ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext, GCS_COMPSTR};
+    if h.is_null() {
+        return false;
+    }
+    unsafe {
+        let c = ImmGetContext(h);
+        if c.is_null() {
+            return false;
+        }
+        let n = ImmGetCompositionStringW(c, GCS_COMPSTR, std::ptr::null_mut(), 0);
+        ImmReleaseContext(h, c);
+        n > 0
+    }
+}
+
 pub fn changed(h: HWND) {
     unsafe { PostMessageW(GetParent(h), note::WM_APP_DIRTY, 0, 0) };
 }
@@ -733,6 +750,11 @@ fn blocked_shortcut(vk: usize) -> bool {
     }
 }
 
+thread_local! {
+    /// the last button-down was in the empty space under the text (see WM_LBUTTONUP)
+    static CLICK_BELOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 unsafe extern "system" fn body_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, _d: usize) -> LRESULT {
     let parent = GetParent(h);
     let locked = prop(h, PROP_LOCKED) != 0;
@@ -749,9 +771,31 @@ unsafe extern "system" fn body_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _
         }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if locked => return 0, // no selection when locked
         WM_LBUTTONDOWN => {
+            // a click in the empty space under the text: the caret goes after the text when
+            // the button comes up without a drag (WM_LBUTTONUP)
+            let (x, y) = ((lp & 0xFFFF) as u16 as i16 as i32, ((lp >> 16) & 0xFFFF) as u16 as i16 as i32);
+            CLICK_BELOW.with(|c| c.set(is_rich(h) && (wp & 0x0004 /* MK_SHIFT */) == 0 && crate::richedit::below_text(h, x, y)));
             // a drag started here runs inside this call; its data object is done after it
             let r = DefSubclassProc(h, msg, wp, lp);
             crate::richedit::drag_done();
+            if is_rich(h) && crate::richedit::adopt_resized(h) {
+                changed(h);
+            }
+            return r;
+        }
+        WM_LBUTTONUP if is_rich(h) && !locked => {
+            // the end of a corner-handle drag: the picture keeps the size it was given
+            let r = DefSubclassProc(h, msg, wp, lp);
+            if crate::richedit::adopt_resized(h) {
+                changed(h);
+            }
+            if CLICK_BELOW.with(|c| c.replace(false)) {
+                let mut sel = (0u32, 0u32);
+                SendMessageW(h, 0x00B0 /* EM_GETSEL */, &mut sel.0 as *mut _ as usize, &mut sel.1 as *mut _ as isize);
+                if sel.0 == sel.1 {
+                    crate::richedit::caret_to_end(h);
+                }
+            }
             return r;
         }
         WM_LBUTTONUP if locked => {

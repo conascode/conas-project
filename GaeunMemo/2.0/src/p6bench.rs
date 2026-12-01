@@ -19,18 +19,34 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const BODY_HTML: &str = "<b>장보기 목록</b><br>우유 2개, 계란 한 판, 식빵<ul><li>사과 1 kg — 토요일 시장에서</li><li>회의 메모: 다음 주 화요일 오후 3시</li></ul>GaeunMemo 2.0 native rewrite: GDI chrome, RichEdit body, SQLite store. 한글 입력과 <i>English text</i>를 섞어 약 1 KB가 되도록 채운 본문입니다. 한글 입력과 English text를 섞어 약 1 KB가 되도록 채운 본문입니다. 한글 입력과 English text를 섞어 약 1 KB가 되도록 채운 본문입니다.";
 
-pub fn seed(data: &str, n: usize) {
+/// `images`: with a picture file, the first note also holds ten copies of it (v1.1 / v2
+/// comparison: a note with pictures already stored, as after a restart).
+pub fn seed(data: &str, n: usize, images: &[String]) {
     let dir = std::path::Path::new(data);
     if store::open(dir).is_err() {
         std::process::exit(3);
     }
+    let mut pic_html = String::new();
+    if let Some(photo) = images.first() {
+        let Ok(bytes) = std::fs::read(photo) else { std::process::exit(4) };
+        let ext = if photo.to_ascii_lowercase().ends_with(".png") { "png" } else { "jpg" };
+        let _ = std::fs::create_dir_all(dir.join("images"));
+        for _ in 0..10 {
+            let name = format!("{}.{ext}", crate::win::uuid());
+            if std::fs::write(dir.join("images").join(&name), &bytes).is_err() {
+                std::process::exit(4);
+            }
+            pic_html.push_str(&format!("<br><img data-gm=\"{name}\">"));
+        }
+    }
     let text = crate::rich::Doc::load(BODY_HTML, "").plain();
     for i in 0..n {
+        let html = if i == 0 && !pic_html.is_empty() { format!("{BODY_HTML}{pic_html}") } else { BODY_HTML.to_string() };
         store::send(store::Cmd::Upsert(store::Row {
             id: crate::win::uuid(),
             title: format!("메모 {}", i + 1),
             body_text: text.clone(),
-            body_html: BODY_HTML.into(),
+            body_html: html,
             color: i % 6,
             pinned: false,
             folded: false,
@@ -167,6 +183,7 @@ pub fn bench(data: &str, out: &str, label: &str, notes: usize, idle_s: f64, type
     let saves0 = crate::stats::get().saves;
     let (ser0, sers0) = { let st = crate::stats::get(); (st.ser_us_total, st.sers) };
     let mut profile: Vec<(String, u64, u32)> = Vec::new();
+    let mut lat: Vec<(f64, f64)> = Vec::new();
     for a in &crate::metrics::PROF {
         a.store(0, std::sync::atomic::Ordering::Relaxed);
     }
@@ -175,6 +192,16 @@ pub fn bench(data: &str, out: &str, label: &str, notes: usize, idle_s: f64, type
             profile = wait_profiled((type_s * 1000.0) as u64, 60, body, || {
                 let ch = if k % 24 == 23 { 0x0D } else { typed[k % typed.len()] };
                 unsafe { PostMessageW(body, WM_CHAR, ch as usize, 1) };
+                k += 1;
+            });
+        } else if std::env::var_os("GM_TYPE_LATENCY").is_some() {
+            wait((type_s * 1000.0) as u64, Some(60), || {
+                let ch = if k % 24 == 23 { 0x0D } else { typed[k % typed.len()] };
+                let t0 = Instant::now();
+                unsafe { SendMessageW(body, WM_CHAR, ch as usize, 1) };
+                let t1 = t0.elapsed().as_secs_f64() * 1000.0;
+                unsafe { RedrawWindow(body, std::ptr::null(), std::ptr::null_mut(), RDW_UPDATENOW | RDW_ALLCHILDREN) };
+                lat.push((t1, t0.elapsed().as_secs_f64() * 1000.0));
                 k += 1;
             });
         } else {
@@ -238,6 +265,18 @@ pub fn bench(data: &str, out: &str, label: &str, notes: usize, idle_s: f64, type
         .raw("draw_trace_us", format!("{:?}", note::DRAW_TRACE.with(|t| t.borrow().iter().take(3).map(|a| a.map(|x| x.round())).collect::<Vec<_>>())))
         .raw("gfx_trace_us", format!("{:?}", crate::gfx::GFX_TRACE.with(|t| t.borrow().iter().take(3).map(|a| a.map(|x| x.round())).collect::<Vec<_>>())))
         .raw("prof_slots", format!("{prof_typing:?}"))
+        .raw("key_latency_ms", {
+            let q = |mut v: Vec<f64>, f: f64| -> f64 {
+                if v.is_empty() {
+                    return f64::NAN;
+                }
+                v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                v[((v.len() as f64 * f) as usize).min(v.len() - 1)]
+            };
+            let h: Vec<f64> = lat.iter().map(|x| x.0).collect();
+            let p: Vec<f64> = lat.iter().map(|x| x.1).collect();
+            format!("{{\"n\":{},\"handler_p50\":{:.3},\"handler_p95\":{:.3},\"paint_p50\":{:.3},\"paint_p95\":{:.3},\"paint_max\":{:.3}}}", lat.len(), q(h.clone(), 0.5), q(h, 0.95), q(p.clone(), 0.5), q(p.clone(), 0.95), q(p, 1.0))
+        })
         .raw("type_profile_cycles", format!("{{{}}}", profile.iter().map(|(k, c, n)| format!("\"{k}\":[{c},{n}]")).collect::<Vec<_>>().join(",")))
         .finish();
     metrics::append(out, &line);
@@ -522,7 +561,7 @@ pub fn reimg(out: &str, label: &str, cycles: usize) {
             let work = move || {
                 for _ in 0..10 {
                     if let Ok(b) = std::fs::read("bench/img/photo_4000x3000.jpg") {
-                        let _ = crate::images::display_stream(&b, 248.0, dpi);
+                        let _ = crate::images::display_stream(&b, 248.0, dpi, None);
                     }
                 }
             };
@@ -609,4 +648,34 @@ pub fn reimg(out: &str, label: &str, cycles: usize) {
         .n("d_handles", s1.handles as f64 - s0.handles as f64)
         .finish();
     metrics::append(out, &line);
+}
+
+/// `--mode p7draw`: DrawText through gfx::text in hard cases (narrow, empty and negative
+/// rectangles, long lines, ellipsis) at a DPI (`--cycles` = dpi, default 120), printing each
+/// case before drawing it — a crash leaves the case that did it as the last line.
+pub fn draw_cases(dpi: u32) {
+    use crate::gfx::{self, FontSpec};
+    let dpi = if dpi == 0 { 120 } else { dpi };
+    unsafe {
+        let dc = CreateCompatibleDC(std::ptr::null_mut());
+        let bmp = CreateCompatibleBitmap(dc, 400, 200);
+        SelectObject(dc, bmp);
+        let long: String = "가나다 abc ".repeat(4000);
+        let texts: Vec<(&str, String)> = vec![("empty", String::new()), ("short", "메모".into()), ("long", long.clone()), ("tab", "a\tb\tc".into()), ("amp", "&&a&b".into()), ("emoji", "😀👍🏻 메모".into()), ("cr", "a\rb".into())];
+        let fonts = [FontSpec::bold(135), FontSpec::px(130), FontSpec::px(140), FontSpec::px(120)];
+        let flags = [DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS, DT_SINGLELINE | DT_TOP | DT_LEFT, DT_SINGLELINE | DT_CENTER | DT_VCENTER];
+        let rects = [(0, 0, 200, 20), (0, 0, 0, 20), (50, 0, 10, 20), (0, 0, 1, 1), (0, 20, 200, 0), (-5, 0, -1, 20), (0, 0, 3, 20)];
+        for (tn, t) in &texts {
+            let w = gfx::ws(t);
+            for f in fonts {
+                for fl in flags {
+                    for r in rects {
+                        eprintln!("case {tn} {f:?} {fl:#x} {r:?}");
+                        gfx::text(dc, &w, &gfx::rect(r.0, r.1, r.2, r.3), gfx::font(f, dpi), 0, fl);
+                    }
+                }
+            }
+        }
+        eprintln!("all cases drawn");
+    }
 }

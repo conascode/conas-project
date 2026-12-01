@@ -270,13 +270,33 @@ pub fn run(out: &str) {
 
     // ---- list (F-15)
     app::add("회의 메모", "화요일 3시", Some(4), 7_200_000);
+    // P7 user report: an imported v1.1 note without an edit time (updatedAt 0) has no "n분 전"
+    // text; measuring and drawing that empty text crashed the app in USER32 on Windows 11
+    // 24H2 as soon as the list showed it. Also an empty body (empty preview).
+    let no_time = app::add("시각 없는 메모", "", Some(1), 60_000);
+    app::update(no_time, |n| n.updated_at = 0);
     list::open(false);
     pump();
+    unsafe {
+        windows_sys::Win32::Graphics::Gdi::RedrawWindow(list::hwnd(), std::ptr::null(), std::ptr::null_mut(), windows_sys::Win32::Graphics::Gdi::RDW_INVALIDATE | windows_sys::Win32::Graphics::Gdi::RDW_UPDATENOW | windows_sys::Win32::Graphics::Gdi::RDW_ALLCHILDREN);
+    }
+    let shown = list::items("").0.iter().any(|i| i.id == no_time && i.preview.is_empty() && list::ago(i.updated_at).is_empty());
+    t.check("list draws a note with no edit time and no body (empty texts: no crash)", shown, String::new());
     let (items, total) = list::items("");
     t.check("list shows every note, newest edit first", items.len() == total && items.windows(2).all(|p| p[0].updated_at >= p[1].updated_at), format!("{} rows", items.len()));
     t.check("search filters title + text, case-insensitive", list::items("회의").0.len() == 1 && list::items("화요일").0.len() == 1, String::new());
     t.check("no match → empty result, total kept", list::items("zzzz").0.is_empty() && list::items("zzzz").1 == total, String::new());
     t.check("ago(): 방금 / n분 전 / n시간 전 / 어제", list::ago(app::now_ms()) == "방금" && list::ago(app::now_ms() - 180_000) == "3분 전" && list::ago(app::now_ms() - 7_200_000) == "2시간 전" && list::ago(app::now_ms() - 100_000_000) == "어제", String::new());
+
+    // ---- P7 user report: typing 안녕 gave ㅇㅏㄴㄴㅕㅇ — the note's save (EM_STREAMOUT) ended
+    // the IME composition, so the Korean IME committed every jamo by itself. A composition is
+    // opened through IMM32 the way the IME does it (the window is never focused), the note
+    // saves (EN_CHANGE and the save timer), and the syllable must still be open and grow.
+    ime_check(&mut t);
+    enter_check(&mut t);
+    click_below_check(&mut t);
+    pic_resize_check(&mut t);
+    tall_picture_and_close_size_check(&mut t);
 
     // ---- theme switch repaints every window without error
     app::set_theme(Theme::Light);
@@ -340,4 +360,308 @@ pub fn run(out: &str) {
         .finish();
     metrics::append(out, &line);
     let _ = FillRect;
+}
+
+fn ime_check(t: &mut T) {
+    use windows_sys::Win32::UI::Input::Ime::*;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout;
+    let name = "Hangul composition stays open while the note saves (안, not ㅇㅏㄴ)";
+    unsafe {
+        if ImmIsIME(GetKeyboardLayout(0)) == 0 {
+            t.check(name, true, "skipped: no IME keyboard on this PC".into());
+            return;
+        }
+    }
+    let id = app::add("조합", "가", Some(2), 60_000);
+    app::open_note(id, Some((-15000, -15000)), false);
+    pump();
+    let h = app::window_of(id).unwrap();
+    let b = note::body_of(h);
+    let mut log = Vec::new();
+    let mut alive = true;
+    unsafe {
+        SendMessageW(b, windows_sys::Win32::UI::Controls::EM_SETSEL as u32, 1, 1);
+        let c = ImmGetContext(b);
+        SendMessageW(b, WM_IME_STARTCOMPOSITION, 0, 0);
+        for step in ["ㅇ", "아", "안"] {
+            let w: Vec<u16> = step.encode_utf16().collect();
+            ImmSetCompositionStringW(c, SCS_SETSTR, w.as_ptr() as _, (w.len() * 2) as u32, std::ptr::null(), 0);
+            pump();
+            SendMessageW(b, WM_IME_COMPOSITION, *w.last().unwrap() as usize, (GCS_COMPSTR | GCS_COMPATTR | CS_INSERTCHAR | CS_NOMOVECARET) as isize);
+            // the note saves now: EN_CHANGE after the last save's 300 ms, and the save timer
+            std::thread::sleep(std::time::Duration::from_millis(320));
+            SendMessageW(h, WM_COMMAND, (windows_sys::Win32::UI::WindowsAndMessaging::EN_CHANGE as usize) << 16, b as isize);
+            SendMessageW(h, WM_TIMER, 1 /* TIMER_SAVE */, 0);
+            pump();
+            let open = note::composing_of(h);
+            let body = String::from_utf16_lossy(&crate::body::plain(b));
+            let saved = app::note(id).map(|n| n.text).unwrap_or_default();
+            log.push(format!("{step}: open {open}, body {body:?}, saved {saved:?}"));
+            alive &= open && body == format!("가{step}");
+        }
+        ImmNotifyIME(c, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+        SendMessageW(b, WM_IME_ENDCOMPOSITION, 0, 0);
+        ImmReleaseContext(b, c);
+    }
+    t.check(name, alive, log.join("; "));
+    app::close_note(id);
+    pump();
+}
+
+/// User report 2026-12-01: in a note just opened, Enter pushed the whole text down — the caret
+/// was at the start. It must be after the last character, with the view still at the top.
+fn enter_check(t: &mut T) {
+    let text: String = (1..=40).map(|k| format!("줄 {k}")).collect::<Vec<_>>().join("\n");
+    let id = app::add("엔터", &text, Some(3), 60_000);
+    app::open_note(id, Some((-15000, -15000)), false);
+    pump();
+    let h = app::window_of(id).unwrap();
+    let b = note::body_of(h);
+    // RichEdit positions count a line break as one character; plain() gives CRLF
+    let len = String::from_utf16_lossy(&crate::body::plain(b)).replace("\r\n", "\r").encode_utf16().count() as i32;
+    let sel = crate::richedit::selection(b);
+    let mut p = POINT { x: 0, y: 0 };
+    unsafe { SendMessageW(b, 0x04DD /* EM_GETSCROLLPOS */, 0, &mut p as *mut _ as isize) };
+    // Enter as the keyboard sends it
+    unsafe {
+        SendMessageW(b, WM_KEYDOWN, VK_RETURN as usize, 0x001C_0001);
+        SendMessageW(b, WM_CHAR, 0x0D, 0x001C_0001);
+        SendMessageW(b, WM_KEYUP, VK_RETURN as usize, 0xC01C_0001u32 as isize);
+    }
+    pump();
+    let after = String::from_utf16_lossy(&crate::body::plain(b)).replace("\r\n", "\n").replace('\r', "\n");
+    let sel2 = crate::richedit::selection(b);
+    // the line break went in after "줄 40": the text before it is unchanged
+    let ok = sel == (len, len) && p.y == 0 && sel2 == (len + 1, len + 1) && after.trim_end_matches('\n') == text;
+    t.check("a note opens with the caret after its text, view at the top (Enter adds a line at the end)", ok, format!("caret {sel:?} of {len}, after Enter {sel2:?}, scroll y {}, starts {:?}, ends {:?}, {} chars", p.y, after.chars().take(6).collect::<String>(), after.chars().rev().take(6).collect::<String>(), after.chars().count()));
+    app::close_note(id);
+    pump();
+}
+
+/// User report 2026-12-01: a pasted picture enlarged by dragging its corner handle came back
+/// at its old size after the note was closed and opened again.
+/// (1) a real corner drag sent as mouse messages to the never-focused, off-screen body —
+/// RichEdit follows the real cursor while dragging, so the size it reaches is not ours to
+/// pick; (2) RichEdit leaving the picture at exactly 200 CSS px, as a drag would: the width
+/// must be saved, come back after closing and opening, and survive a narrower note.
+fn pic_resize_check(t: &mut T) {
+    let id = app::add("사진 크기", "", Some(4), 60_000);
+    app::open_note(id, Some((-15000, -15000)), false);
+    pump();
+    let h = app::window_of(id).unwrap();
+    let b = note::body_of(h);
+    let dpi = unsafe { GetDpiForWindow(h) } as f64;
+    let scale = dpi / 96.0;
+    let name = crate::images::add(crate::images::sample_png(120, 80)).unwrap_or_default();
+    crate::richedit::insert_picture(b, &name);
+    let wait_shown = |note: HWND, key: &str| {
+        for _ in 0..80 {
+            pump();
+            if crate::images::shown_css(note, key).is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        for _ in 0..8 {
+            pump();
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+    };
+    let saved_width = || {
+        unsafe { SendMessageW(h, WM_TIMER, 1 /* TIMER_SAVE */, 0) };
+        pump();
+        let html = app::note(id).map(|n| n.html).unwrap_or_default();
+        html.split("width=\"").nth(1).and_then(|s| s.split('"').next()).and_then(|s| s.parse::<u32>().ok())
+    };
+    wait_shown(h, &name);
+    let w0 = crate::richedit::picture_widths(b);
+
+    // (1) the picture is the first character: select it, drag its bottom-right handle
+    let (x, y) = unsafe {
+        let mut p = POINTL { x: 0, y: 0 };
+        SendMessageW(b, 0x00D6 /* EM_POSFROMCHAR */, &mut p as *mut _ as usize, 0);
+        (p.x, p.y)
+    };
+    let css = crate::images::shown_css(h, &name).unwrap_or((0.0, 0.0));
+    let (pw, ph) = ((css.0 * scale).round() as i32, (css.1 * scale).round() as i32);
+    let lp = |x: i32, y: i32| ((y as u32) << 16 | (x as u32 & 0xFFFF)) as isize;
+    unsafe {
+        SendMessageW(b, 0x00B1 /* EM_SETSEL */, 0, 1);
+        pump();
+        let (hx, hy) = (x + pw - 1, y + ph - 1);
+        SendMessageW(b, WM_MOUSEMOVE, 0, lp(hx, hy));
+        SendMessageW(b, WM_LBUTTONDOWN, 0x0001, lp(hx, hy));
+        for k in 1..=8 {
+            SendMessageW(b, WM_MOUSEMOVE, 0x0001, lp(hx + 4 * k, hy + 3 * k));
+        }
+        SendMessageW(b, WM_LBUTTONUP, 0, lp(hx + 32, hy + 24));
+    }
+    pump();
+    let w1 = crate::richedit::picture_widths(b);
+    let s1 = saved_width();
+    t.check(
+        "picture corner drag (mouse messages): the new width is saved as <img width>",
+        // shown at min(saved width, text width) — a drag may go past the text width
+        w1.len() == 1 && w0.len() == 1 && w1[0] != w0[0] && s1.is_some_and(|w| ((w as f64).min(crate::richedit::text_css_width(b)) * scale - w1[0] as f64).abs() <= 2.0 * scale),
+        format!("{w0:?} → {w1:?} px, saved {s1:?} css px"),
+    );
+
+    // (1b) a side handle: RichEdit stretched it wide and flat (user report 2026-12-01 —
+    // 260 × 20 CSS px). The width is the user's; the height follows the picture's shape again.
+    let aspect = 80.0 / 120.0;
+    let flat_set = crate::richedit::test_resize_picture(b, 0, 260.0, Some(20.0));
+    let flat_before = crate::richedit::test_picture_css(b, 0);
+    unsafe { SendMessageW(b, WM_LBUTTONUP, 0, lp(x + 5, y + 5)) };
+    pump();
+    let flat_after = crate::richedit::test_picture_css(b, 0);
+    let text_css = crate::richedit::text_css_width(b);
+    let s_flat = saved_width();
+    t.check(
+        "picture stretched flat by a side handle: its shape comes back, the width is kept",
+        flat_set
+            && flat_before.is_some_and(|(w, hh)| (w - 260.0).abs() < 1.0 && (hh - 20.0).abs() < 1.0)
+            && flat_after.is_some_and(|(w, hh)| (w - 260.0f64.min(text_css)).abs() <= 1.5 && (hh - w * aspect).abs() <= 1.5)
+            && s_flat == Some(260),
+        format!("{flat_before:?} → {flat_after:?} css px (text {text_css:.1}), saved {s_flat:?}"),
+    );
+
+    // (2) RichEdit leaves the picture at 200 CSS px; the button comes up
+    let key1 = unsafe { note::state_of(h) }.map(|_| crate::rich::pic_key(&name, s_flat)).unwrap_or_default();
+    let ok_set = crate::richedit::test_resize_picture(b, 0, 200.0, None);
+    unsafe {
+        SendMessageW(b, 0x00B1 /* EM_SETSEL */, 0, 1);
+        SendMessageW(b, WM_LBUTTONUP, 0, lp(x + 5, y + 5));
+    }
+    pump();
+    let s2 = saved_width();
+    let w2 = crate::richedit::picture_widths(b);
+    t.check("picture resized to 200 CSS px: saved as width=\"200\"", ok_set && s2 == Some(200) && w2.first().is_some_and(|&w| (w - (200.0 * scale).round() as i32).abs() <= 2), format!("from {key1:?}: {w2:?} px, saved {s2:?}"));
+    // only the bottom handle: squashed to 200 × 30, the width stays and the shape comes back
+    let squash_set = crate::richedit::test_resize_picture(b, 0, 200.0, Some(30.0));
+    unsafe {
+        SendMessageW(b, 0x00B1 /* EM_SETSEL */, 0, 1); // a resized picture stays selected
+        SendMessageW(b, WM_LBUTTONUP, 0, lp(x + 5, y + 5));
+    }
+    pump();
+    let squashed = crate::richedit::test_picture_css(b, 0);
+    let s3 = saved_width();
+    t.check(
+        "picture squashed by the bottom handle: its shape comes back at the same width",
+        squash_set && s3 == Some(200) && squashed.is_some_and(|(w, hh)| (w - 200.0).abs() <= 1.5 && (hh - 200.0 * aspect).abs() <= 1.5),
+        format!("{squashed:?} css px, saved {s3:?}"),
+    );
+    // closed with X, opened again
+    unsafe { SendMessageW(h, WM_CLOSE, 0, 0) };
+    pump();
+    app::open_note(id, Some((-15000, -15000)), false);
+    pump();
+    let h2 = app::window_of(id).unwrap();
+    let b2 = note::body_of(h2);
+    wait_shown(h2, &crate::rich::pic_key(&name, Some(200)));
+    let w3 = crate::richedit::picture_widths(b2);
+    let want = (200.0 * scale).round() as i32;
+    let shape = crate::richedit::test_picture_css(b2, 0);
+    t.check(
+        "resized picture: the same size after closing and opening the note",
+        w3.len() == 1 && (w3[0] - want).abs() <= 2 && shape.is_some_and(|(w, hh)| (w - 200.0).abs() <= 1.5 && (hh - 200.0 * aspect).abs() <= 1.5),
+        format!("{w3:?} px (want {want}), {shape:?} css px"),
+    );
+    // a narrower note fits it to the text; wider again, back to the user's width
+    let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    unsafe { GetWindowRect(h2, &mut rc) };
+    let (ww, wh) = (rc.right - rc.left, rc.bottom - rc.top);
+    unsafe { SetWindowPos(h2, std::ptr::null_mut(), 0, 0, px(g::MIN_W, dpi as u32), wh, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) };
+    pump();
+    let narrow = crate::richedit::picture_widths(b2);
+    let text_w = (crate::richedit::text_css_width(b2) * scale).round() as i32;
+    unsafe { SetWindowPos(h2, std::ptr::null_mut(), 0, 0, ww, wh, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) };
+    pump();
+    let back = crate::richedit::picture_widths(b2);
+    t.check(
+        "resized picture: a narrower note fits it to the text, wider again shows the user's width",
+        text_w < want && narrow.len() == 1 && (narrow[0] - text_w).abs() <= 2 && back.len() == 1 && (back[0] - want).abs() <= 2,
+        format!("narrow {narrow:?} (text {text_w}), back {back:?} (want {want})"),
+    );
+    app::close_note(id);
+    pump();
+}
+
+/// User report 2026-12-01: a tall screenshot at the end of a note came up squashed to one
+/// text line when the note was opened again — the line spacing pass also handled a phantom
+/// paragraph after the story's end and set exact spacing over the picture's paragraph.
+/// Also: a note closed with X keeps its size for the next opening (the default-size
+/// variant was tried and dropped — user decision 2026-12-01).
+fn tall_picture_and_close_size_check(t: &mut T) {
+    let name = crate::images::add(crate::images::sample_png(387, 619)).unwrap_or_default();
+    let id = app::add("세로 사진", "글", Some(5), 60_000);
+    app::update(id, |n| n.html = format!("글<br><img data-gm=\"{name}\">"));
+    app::open_note(id, Some((-15000, -15000)), false);
+    pump();
+    let h = app::window_of(id).unwrap();
+    let b = note::body_of(h);
+    for _ in 0..80 {
+        pump();
+        if crate::images::shown_css(h, &name).is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    pump();
+    let cps = crate::richedit::test_picture_positions(b);
+    let rule = cps.first().map(|&c| crate::richedit::test_line_rule(b, c));
+    let shape = cps.first().and_then(|&c| crate::richedit::test_picture_css(b, c));
+    t.check(
+        "a tall picture at the end of a note keeps its shape when the note opens (at-least spacing)",
+        rule.is_some_and(|(r, _)| r == 3) && shape.is_some_and(|(w, hh)| (hh - w * 619.0 / 387.0).abs() <= 1.5),
+        format!("rule {rule:?}, picture {shape:?} css px"),
+    );
+    // closed by the user: the size it had is kept
+    app::set_rect(id, (-15000.0, -15000.0, 400.0, 300.0));
+    unsafe { SendMessageW(h, WM_CLOSE, 0, 0) };
+    pump();
+    let r = app::note(id).and_then(|n| n.rect);
+    t.check(
+        "a note closed with X keeps its place and size for the next opening",
+        r == Some((-15000.0, -15000.0, 400.0, 300.0)) && app::window_of(id).is_none(),
+        format!("{r:?}"),
+    );
+}
+
+/// User report 2026-12-01 (second time): clicking the empty space under a short note's text to
+/// start typing put the caret on the last line where clicked — at its start — and Enter then
+/// pushed the text down. A click under the text puts the caret after it; a click on the text
+/// still puts it there.
+fn click_below_check(t: &mut T) {
+    let text = "첫 줄\n둘째 줄";
+    let id = app::add("클릭", text, Some(1), 60_000);
+    app::open_note(id, Some((-15000, -15000)), false);
+    pump();
+    let h = app::window_of(id).unwrap();
+    let b = note::body_of(h);
+    let dpi = unsafe { GetDpiForWindow(h) } as i32;
+    let lp = |x: i32, y: i32| ((y as u32) << 16 | (x as u32 & 0xFFFF)) as isize;
+    let click = |x: i32, y: i32| unsafe {
+        SendMessageW(b, WM_LBUTTONDOWN, 0x0001, lp(x, y));
+        SendMessageW(b, WM_LBUTTONUP, 0, lp(x, y));
+        pump();
+        crate::richedit::selection(b)
+    };
+    let s = |v: f64| (v * dpi as f64 / 96.0).round() as i32;
+    let end = 8; // "첫 줄\r둘째 줄"
+    let on_text = click(s(20.0), s(10.0));
+    let below = click(s(20.0), s(150.0));
+    unsafe {
+        SendMessageW(b, WM_KEYDOWN, VK_RETURN as usize, 0x001C_0001);
+        SendMessageW(b, WM_CHAR, 0x0D, 0x001C_0001);
+        SendMessageW(b, WM_KEYUP, VK_RETURN as usize, 0xC01C_0001u32 as isize);
+    }
+    pump();
+    let after = String::from_utf16_lossy(&crate::body::plain(b)).replace("\r\n", "\n").replace('\r', "\n");
+    t.check(
+        "a click under the text puts the caret after it (Enter adds a line, the text stays); a click on the text puts it there",
+        on_text.0 < 3 && below == (end, end) && after.trim_end_matches('\n') == text && after.len() > text.len(),
+        format!("on text {on_text:?}, below {below:?}, after Enter {:?}", after.replace('\n', "|")),
+    );
+    app::close_note(id);
+    pump();
 }

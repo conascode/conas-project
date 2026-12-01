@@ -98,6 +98,12 @@ pub fn rect(l: i32, t: i32, r: i32, b: i32) -> RECT {
 
 /// Draws `s` in `r`; returns nothing. Flags are DT_* (DT_NOPREFIX always added).
 pub fn text(hdc: HDC, s: &[u16], r: &RECT, f: HFONT, color: u32, flags: u32) {
+    // nothing to draw — and an empty slice's pointer is not an address: Windows 11 24H2's
+    // DrawTextW reads it even for a length of 0 (with DT_END_ELLIPSIS) and the app crashed
+    // in USER32 (0xc0000005) when the list showed a note whose body is empty (P7, user report)
+    if s.is_empty() {
+        return;
+    }
     unsafe {
         let old = SelectObject(hdc, f);
         SetBkMode(hdc, TRANSPARENT as i32);
@@ -109,6 +115,9 @@ pub fn text(hdc: HDC, s: &[u16], r: &RECT, f: HFONT, color: u32, flags: u32) {
 }
 
 pub fn text_w(hdc: HDC, s: &[u16], f: HFONT) -> i32 {
+    if s.is_empty() {
+        return 0; // as in `text`: no dangling pointer to Windows
+    }
     unsafe {
         let old = SelectObject(hdc, f);
         let mut sz = SIZE { cx: 0, cy: 0 };

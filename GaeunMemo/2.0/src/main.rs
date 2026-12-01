@@ -217,10 +217,11 @@ fn main() {
         "p4check" => p4check::run(&c.data, &c.out),
         "p4child" => p4check::child(&c.data),
         "p5check" => p5check::run(&c.data, &c.out, &c.v1),
-        "p6seed" => p6bench::seed(&c.data, c.notes),
+        "p6seed" => p6bench::seed(&c.data, c.notes, &c.images),
         "p6bench" => p6bench::bench(&c.data, &c.out, &c.label, c.notes, c.idle_s, c.type_s),
         "p6picleak" => p6bench::picleak(&c.data, &c.out, &c.label, c.cycles),
         "p6reimg" => p6bench::reimg(&c.out, &c.label, c.cycles),
+        "p7draw" => p6bench::draw_cases(c.cycles as u32),
         "p6list" => p6bench::list_filter(&c.data, &c.out, &c.label),
         "p6pic" => p6bench::pic(&c.data, &c.out, &c.label, c.images.first().map(String::as_str).unwrap_or("bench/img/photo_4000x3000.jpg")),
         "export-v1" => {

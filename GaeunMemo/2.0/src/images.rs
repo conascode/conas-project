@@ -205,7 +205,9 @@ use windows::core::Interface;
 
 /// Display-size stream of a picture (PT-D′): v1.1 shows it at its pixel size in CSS px,
 /// capped at the note's text width (`max-width: 100%`).
-pub(crate) fn display_stream(bytes: &[u8], max_css_w: f64, dpi: u32) -> Option<(IStream, f64, f64, f64)> {
+/// `want_w`: the width the user gave the picture (it may be wider than the picture itself:
+/// RichEdit stretches the copy, which never has more pixels than the picture).
+pub(crate) fn display_stream(bytes: &[u8], max_css_w: f64, dpi: u32, want_w: Option<f64>) -> Option<(IStream, f64, f64, f64)> {
     let wic = wic()?;
     unsafe {
         let src = SHCreateMemStream(Some(bytes))?;
@@ -213,7 +215,7 @@ pub(crate) fn display_stream(bytes: &[u8], max_css_w: f64, dpi: u32) -> Option<(
         let frame = dec.GetFrame(0).ok()?; // GIFs: first frame (user decision 2026-11-14)
         let (mut pw, mut ph) = (0u32, 0u32);
         frame.GetSize(&mut pw, &mut ph).ok()?;
-        let css_w = (pw as f64).min(max_css_w.max(16.0));
+        let css_w = want_w.unwrap_or(pw as f64).min(max_css_w.max(16.0));
         let css_h = css_w * ph as f64 / pw as f64;
         let scale = dpi as f64 / 96.0;
         let (tw, th) = (((css_w * scale).round() as u32).clamp(1, pw), ((css_h * scale).round() as u32).clamp(1, ph));
@@ -399,9 +401,11 @@ static DECODER: std::sync::Mutex<Option<std::sync::mpsc::Sender<Req>>> = std::sy
 static GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// Asks the decoding thread for a display-size copy of `name` (also after a resize).
+/// `name` is the picture's key (`rich::pic_key`): the file name, maybe with the user's width.
 pub fn request(note: windows_sys::Win32::Foundation::HWND, name: &str, max_css_w: f64, dpi: u32) {
-    let bytes = get(name);
-    let file = crate::store::images_dir().map(|d| d.join(name)).filter(|p| bytes.is_none() && p.exists());
+    let file_name = crate::rich::split_pic_key(name).0;
+    let bytes = get(file_name);
+    let file = crate::store::images_dir().map(|d| d.join(file_name)).filter(|p| bytes.is_none() && p.exists());
     if bytes.is_none() && file.is_none() {
         return; // nothing to show: the placeholder stays (name kept)
     }
@@ -440,7 +444,10 @@ fn decoder(rx: std::sync::mpsc::Receiver<Req>) {
             _ => None,
         };
         let Some(bytes) = bytes else { continue };
-        let Some((s, cw, ch, natural_w)) = display_stream(&bytes, req.max_css_w, req.dpi) else { continue };
+        let want = crate::rich::split_pic_key(&req.name).1.map(|w| w as f64);
+        let Some((s, cw, ch, natural_w)) = display_stream(&bytes, req.max_css_w, req.dpi, want) else { continue };
+        // the width it takes when the text is wide enough: its own, or the one the user gave it
+        let natural_w = want.unwrap_or(natural_w);
         let encoded = unsafe {
             let mut st: STATSTG = std::mem::zeroed();
             if s.Stat(&mut st, STATFLAG_NONAME).is_err() {
@@ -566,6 +573,44 @@ pub fn live(note: windows_sys::Win32::Foundation::HWND, doc: &ITextDocument2, fo
             }
         });
     }
+}
+
+/// CSS size picture `key` of `note` was last given by the app (none before its first copy).
+pub fn shown_css(note: windows_sys::Win32::Foundation::HWND, key: &str) -> Option<(f64, f64)> {
+    SHOWN.with(|m| m.borrow().get(&(note as isize, key.to_string())).map(|s| s.css))
+}
+
+/// The user dragged a handle of the picture at `cp` (key `old`). `user_w`: the CSS width it
+/// was given — it becomes `new` (`rich::pic_key` with that width), shown at min(user width,
+/// text width) with a sharp copy asked for; `None`: only its height was dragged — it goes
+/// back to the width it had. Either way its height follows the picture's own shape again.
+pub fn adopt_size(note: windows_sys::Win32::Foundation::HWND, doc: &ITextDocument2, cp: i32, old: &str, new: &str, user_w: Option<f64>, width: f64, dpi: u32) -> bool {
+    let Some((bytes, css, natural_w)) = SHOWN.with(|m| m.borrow().get(&(note as isize, old.to_string())).map(|s| (s.bytes.clone(), s.css, s.natural_w))) else { return false };
+    if css.0 <= 0.0 {
+        return false;
+    }
+    let w = user_w.map(|u| fit_width(u, width)).unwrap_or(css.0);
+    let h = w * css.1 / css.0;
+    replace(doc, &[cp], new, &bytes, (w, h));
+    let sharp = user_w.is_none();
+    SHOWN.with(|m| {
+        m.borrow_mut().insert((note as isize, new.to_string()), Shown { bytes, natural_w: user_w.unwrap_or(natural_w), css: (w, h), sharp, source: None });
+    });
+    if !sharp {
+        request(note, new, width, dpi);
+    }
+    true
+}
+
+/// Test helper: the picture at `cp` shown at `css_w` without telling SHOWN (as RichEdit's
+/// own resize does).
+pub fn test_stretch(note: windows_sys::Win32::Foundation::HWND, doc: &ITextDocument2, cp: i32, key: &str, css_w: f64, css_h: Option<f64>) -> bool {
+    let Some((bytes, css)) = SHOWN.with(|m| m.borrow().get(&(note as isize, key.to_string())).map(|s| (s.bytes.clone(), s.css))) else { return false };
+    if css.0 <= 0.0 {
+        return false;
+    }
+    replace(doc, &[cp], key, &bytes, (css_w, css_h.unwrap_or(css_w * css.1 / css.0)));
+    true
 }
 
 /// The resize is over: the decoded copies kept for it are let go.

@@ -72,6 +72,15 @@ pub fn signal_running(dir: &std::path::Path) -> bool {
     }
 }
 
+/// Asks the app running on data folder `dir` (only that one: its session window is found by
+/// class and title) to end, as the installer does — saved first. False when none answers.
+pub fn request_close(dir: &std::path::Path) -> bool {
+    unsafe {
+        let h = FindWindowW(wide(CLASS).as_ptr(), wide(&title_for(dir)).as_ptr());
+        !h.is_null() && SendMessageTimeoutW(h, WM_CLOSE, 0, 0, SMTO_ABORTIFHUNG, 5_000, std::ptr::null_mut()) != 0
+    }
+}
+
 /// Creates the session window and the tray icon. A tray failure is logged and the app goes
 /// on (v1.1: "트레이 생성 실패해도 앱은 계속").
 pub fn create(dir: &std::path::Path, data: Option<std::path::PathBuf>) -> HWND {
@@ -241,6 +250,13 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
         crate::store::WM_APP_IMAGES_WRITTEN => {
             // the files are on disk: the pasted originals need not stay in memory
             crate::images::release_written();
+            0
+        }
+        WM_CLOSE => {
+            // the installer (P7) asks a running copy to end before it replaces the exe: the
+            // same path as tray 종료 — everything typed is saved first
+            crate::log::write("EXIT: close request (installer)");
+            quit();
             0
         }
         WM_QUERYENDSESSION => {

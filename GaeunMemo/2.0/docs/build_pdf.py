@@ -5,6 +5,7 @@ each TOC link target to learn which page every section starts on. Pass 2 writes
 those page numbers into the TOC and prints again. Standard library only.
 
     python -I docs/build_pdf.py
+    python -I docs/build_pdf.py perf.html GaeunMemo_v1_v2_Performance_Report.pdf
 """
 import re
 import subprocess
@@ -13,9 +14,10 @@ import zlib
 from pathlib import Path
 
 DOCS = Path(__file__).resolve().parent
-SRC = DOCS / "report.html"
-TMP = DOCS / "_report_build.html"
-OUT = DOCS / "GaeunMemo2_Technical_Report.pdf"
+# python -I docs/build_pdf.py [SOURCE.html OUTPUT.pdf] (default: the technical report)
+SRC = DOCS / (sys.argv[1] if len(sys.argv) > 2 else "report.html")
+TMP = DOCS / f"_{SRC.stem}_build.html"
+OUT = DOCS / (sys.argv[2] if len(sys.argv) > 2 else "GaeunMemo2_Technical_Report.pdf")
 EDGE = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
 
 

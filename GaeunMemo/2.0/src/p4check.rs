@@ -37,18 +37,22 @@ impl T {
     }
 }
 
-fn pump_for(ms: u64) {
+/// Runs the message loop for `ms`; false when WM_QUIT came (the app would end).
+fn pump_for(ms: u64) -> bool {
     let end = Instant::now() + Duration::from_millis(ms);
     loop {
         unsafe {
             let mut m: MSG = std::mem::zeroed();
             while PeekMessageW(&mut m, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                if m.message == WM_QUIT {
+                    return false;
+                }
                 TranslateMessage(&m);
                 DispatchMessageW(&m);
             }
         }
         if Instant::now() >= end {
-            break;
+            return true;
         }
         std::thread::sleep(Duration::from_millis(2));
     }
@@ -89,10 +93,30 @@ pub fn run(data: &str, out: &str) {
     let shown = wait_file(&first.join("shown.txt"), 5_000);
     t.check("a second launch makes the running app show its notes (F-18)", asked && shown, format!("asked {asked}, shown {shown}"));
     t.check("another data folder is another app", win::single_instance(&mine) && !shell::signal_running(&mine), String::new());
+
+    // ---- P7: the installer closes a running copy (WM_CLOSE to its session window, as the
+    // NSIS script does); the copy saves what was typed and ends by itself
+    let _ = std::fs::write(first.join("type.txt"), b"1");
+    let typed = wait_file(&first.join("typed.txt"), 5_000);
+    // only the test child (its folder in the session window's title), never another copy
+    let sent = shell::request_close(&first);
+    let mut ended = None;
     if let Ok(mut c) = child {
-        let _ = c.kill();
-        let _ = c.wait();
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_secs(10) {
+            if let Ok(Some(st)) = c.try_wait() {
+                ended = Some(st.code());
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if ended.is_none() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
     }
+    let saved = std::fs::read_to_string(first.join("uuid.txt")).ok().and_then(|u| store::read_row(&first.join("gaeunmemo.db"), u.trim())).map(|r| r.body_text).unwrap_or_default();
+    t.check("installer close request: the running copy saves and ends (P7)", typed && sent && ended == Some(Some(0)) && saved == "내용 설치 직전 입력", format!("sent {sent}, ended {ended:?}, stored {saved:?}"));
 
     // ---- session end through the session window (no note needs to see it)
     note::register_class();
@@ -163,11 +187,26 @@ pub fn child(data: &str) {
     let id = app::add("열린 메모", "내용", Some(0), 0);
     app::open_note(id, Some((-15000, -15000)), false);
     shell::create_with(&dir, None, false);
+    let _ = std::fs::write(dir.join("uuid.txt"), app::note(id).map(|n| n.uuid).unwrap_or_default());
     let _ = std::fs::write(dir.join("ready.txt"), b"1");
-    loop {
-        pump_for(20);
+    while pump_for(20) {
         if shell::SHOW_REQUESTS.load(std::sync::atomic::Ordering::Relaxed) > 0 && !dir.join("shown.txt").exists() {
             let _ = std::fs::write(dir.join("shown.txt"), b"1");
         }
+        if dir.join("type.txt").exists() && !dir.join("typed.txt").exists() {
+            // typed just before the close request: inside the 300 ms save throttle
+            if let Some(h) = app::window_of(id) {
+                let body = unsafe { note::state_of(h).map(|s| s.body).unwrap_or(std::ptr::null_mut()) };
+                let n = unsafe { GetWindowTextLengthW(body) } as usize;
+                unsafe { SendMessageW(body, windows_sys::Win32::UI::Controls::EM_SETSEL, n, n as isize) };
+                for u in " 설치 직전 입력".encode_utf16() {
+                    unsafe { SendMessageW(body, WM_CHAR, u as usize, 1) };
+                }
+            }
+            let _ = std::fs::write(dir.join("typed.txt"), b"1");
+        }
     }
+    // as main after its message loop
+    store::close();
+    std::process::exit(0);
 }

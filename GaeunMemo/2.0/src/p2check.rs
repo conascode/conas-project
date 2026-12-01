@@ -94,6 +94,7 @@ pub fn run(input: &str, out: &str) {
     let mut bad = Vec::new();
     let (mut load_ms, mut save_ms) = (0.0f64, 0.0f64);
     let mut pic_cases = (0u32, 0u32);
+    let mut tom_cases = (0u32, Vec::<usize>::new());
     if !input.is_empty() {
         let src = std::fs::read_to_string(input).unwrap_or_default();
         for (k, html) in src.split('\u{1e}').enumerate() {
@@ -116,6 +117,12 @@ pub fn run(input: &str, out: &str) {
                     pic_cases.1 += 1;
                 }
             }
+            // P7: while a Hangul syllable is being composed the note saves through TOM (a
+            // stream-out ends the composition); it must store what the stream gives
+            tom_cases.0 += 1;
+            if rich::stored(&richedit::save_tom(h)) != (html_fast.clone(), text_fast.clone()) {
+                tom_cases.1.push(k);
+            }
             if back.normal() == doc.normal() && same_save {
                 rt.0 += 1;
             } else {
@@ -127,6 +134,7 @@ pub fn run(input: &str, out: &str) {
         }
         t.check("RichEdit round trip keeps the normal form", rt.1 == 0, format!("{} / {}", rt.0, rt.0 + rt.1));
         t.check("save without picture data = full stream (cases with pictures)", pic_cases.0 > 0 && pic_cases.1 == 0, format!("{} cases, {} differ", pic_cases.0, pic_cases.1));
+        t.check("save while composing (TOM) = stream save (P7)", tom_cases.0 > 0 && tom_cases.1.is_empty(), format!("{} cases, differ: {:?}", tom_cases.0, &tom_cases.1[..tom_cases.1.len().min(10)]));
     }
 
     // ---- save cost (report §9.3: serialization off the typing path, ≤ throttle)

@@ -634,6 +634,41 @@ pub fn is_image_name(n: &str) -> bool {
     stem.len() == 36 && stem.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c) || c == b'-') && matches!(ext, "png" | "jpg" | "gif" | "webp")
 }
 
+/// A picture as the note holds it: its file name, and the CSS width the user gave it by
+/// dragging a corner handle (user report 2026-12-01) — `name` or `name#300`. The same text is
+/// the picture's alt text in RichEdit; HTML keeps it as `<img data-gm="name" width="300">`.
+pub fn pic_key(name: &str, width: Option<u32>) -> String {
+    match width {
+        Some(w) => format!("{name}#{w}"),
+        None => name.to_string(),
+    }
+}
+
+/// `pic_key` taken apart: (file name, user width). A malformed width gives `None` for it.
+pub fn split_pic_key(key: &str) -> (&str, Option<u32>) {
+    match key.split_once('#') {
+        Some((n, w)) => (n, parse_pic_width(w)),
+        None => (key, None),
+    }
+}
+
+/// A user width: whole CSS px, 8 – 20000.
+pub fn parse_pic_width(w: &str) -> Option<u32> {
+    let w = w.trim();
+    if w.is_empty() || w.len() > 5 || !w.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    w.parse::<u32>().ok().filter(|v| (8..=20000).contains(v))
+}
+
+/// True for `name` or `name#width` with a picture file name the app created.
+pub fn is_pic_key(key: &str) -> bool {
+    match key.split_once('#') {
+        Some((n, w)) => is_image_name(n) && parse_pic_width(w).is_some(),
+        None => is_image_name(key),
+    }
+}
+
 /// rich.js styleWraps: inline styles that mean b / i / u / s.
 fn style_wraps(style: &str) -> Vec<&'static str> {
     let lower = style.to_ascii_lowercase();
@@ -695,7 +730,12 @@ fn clean_into(src: &[Node], out: &mut Vec<Node>) {
                 if tag == "img" {
                     if let Some(n) = node.attr("data-gm") {
                         if is_image_name(n) {
-                            out.push(Node::El { tag: "img".into(), attrs: vec![("data-gm".into(), n.into())], kids: Vec::new() });
+                            // the width the user gave it (v2) stays; anything else goes
+                            let mut attrs = vec![("data-gm".to_string(), n.to_string())];
+                            if let Some(w) = node.attr("width").and_then(parse_pic_width) {
+                                attrs.push(("width".into(), w.to_string()));
+                            }
+                            out.push(Node::El { tag: "img".into(), attrs, kids: Vec::new() });
                         }
                     }
                     continue;
@@ -987,7 +1027,7 @@ impl Builder {
                     "img" => {
                         // display: block — a line of its own
                         self.end_block();
-                        let name = n.attr("data-gm").unwrap_or("").to_string();
+                        let name = pic_key(n.attr("data-gm").unwrap_or(""), n.attr("width").and_then(parse_pic_width));
                         self.flow.any = true;
                         self.flow.segs.push(vec![Item::Img(name)]);
                         self.end_block();
@@ -1062,7 +1102,14 @@ impl Doc {
                         }
                         out.extend(n);
                     }
-                    Item::Img(name) => out.push(Node::El { tag: "img".into(), attrs: vec![("data-gm".into(), name.clone())], kids: Vec::new() }),
+                    Item::Img(key) => {
+                        let (name, w) = split_pic_key(key);
+                        let mut attrs = vec![("data-gm".to_string(), name.to_string())];
+                        if let Some(w) = w {
+                            attrs.push(("width".into(), w.to_string()));
+                        }
+                        out.push(Node::El { tag: "img".into(), attrs, kids: Vec::new() })
+                    }
                 }
             }
         }
@@ -1209,9 +1256,13 @@ fn emit(doc: &Doc) -> (String, String) {
                         }
                     }
                 }
-                Item::Img(n) => {
+                Item::Img(key) => {
+                    let (n, w) = split_pic_key(key);
                     h.push_str("<img data-gm=\"");
                     escape_attr(n, h);
+                    if let Some(w) = w {
+                        let _ = write!(h, "\" width=\"{w}");
+                    }
                     h.push_str("\">");
                     t.req();
                     t.req();
@@ -1331,7 +1382,8 @@ fn json_normal(doc: &Doc) -> String {
                     let _ = write!(s, "[{},{b}]", json_str(t));
                 }
                 Item::Img(n) => {
-                    let _ = write!(s, "[\"#img\",{}]", json_str(n));
+                    // v1.1 has no picture width: the name only (diff against rich.js)
+                    let _ = write!(s, "[\"#img\",{}]", json_str(split_pic_key(n).0));
                 }
             }
         }
@@ -1503,5 +1555,48 @@ mod tests {
         assert!(!is_image_name("0123ABCD-0123-4567-89ab-0123456789ab.png"));
         assert!(!is_image_name("x.png"));
         assert!(!is_image_name("0123abcd-0123-4567-89ab-0123456789ab.bmp"));
+    }
+}
+
+#[cfg(test)]
+mod pic_width_tests {
+    use super::*;
+    const NAME: &str = "0123abcd-0123-4567-89ab-0123456789ab.png";
+
+    #[test]
+    fn pic_keys() {
+        assert_eq!(pic_key(NAME, None), NAME);
+        assert_eq!(pic_key(NAME, Some(300)), format!("{NAME}#300"));
+        assert_eq!(split_pic_key(&format!("{NAME}#300")), (NAME, Some(300)));
+        assert!(is_pic_key(NAME) && is_pic_key(&format!("{NAME}#300")));
+        for bad in ["#", "#7", "#20001", "#30a", "#-5", "#300px", "#300#1"] {
+            assert!(!is_pic_key(&format!("{NAME}{bad}")), "{bad}");
+        }
+    }
+
+    #[test]
+    fn user_width_round_trips_through_html() {
+        let html = format!("앞<img data-gm=\"{NAME}\" width=\"300\">뒤");
+        let doc = Doc::from_tree(&sanitize(&html));
+        let key = format!("{NAME}#300");
+        assert!(doc.normal().iter().any(|(_, l)| l.iter().any(|i| matches!(i, Item::Img(k) if *k == key))));
+        let out = doc.to_html();
+        assert!(out.contains(&format!("<img data-gm=\"{NAME}\" width=\"300\">")), "{out}");
+        assert_eq!(rich_tree_html(&doc), out);
+        // no width: as before
+        let plain = Doc::from_tree(&sanitize(&format!("<img data-gm=\"{NAME}\">"))).to_html();
+        assert_eq!(plain, format!("<img data-gm=\"{NAME}\">"));
+    }
+
+    #[test]
+    fn only_a_plain_width_on_an_app_picture_is_kept() {
+        for html in [format!("<img data-gm=\"{NAME}\" width=\"30px\">"), format!("<img data-gm=\"{NAME}\" width=\"5\">"), format!("<img data-gm=\"{NAME}\" style=\"width:300px\">")] {
+            assert_eq!(Doc::from_tree(&sanitize(&html)).to_html(), format!("<img data-gm=\"{NAME}\">"), "{html}");
+        }
+        assert!(!Doc::from_tree(&sanitize("<img src=\"https://e/x.png\" width=\"300\">")).to_html().contains("img"));
+    }
+
+    fn rich_tree_html(doc: &Doc) -> String {
+        serialize(&doc.to_tree())
     }
 }

@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8">
+<title>Windows 스티커 메모 대 가은메모 2 성능 비교 보고서</title>
+<link rel="stylesheet" href="report.css">
+<style>
+@page { @top-left { content: "Windows 스티커 메모 대 가은메모 2 — 성능 비교 보고서"; } @top-right { content: "GM2-PERF-002 · Rev 1.0 · 2026-11-23"; } @bottom-left { content: "스티커 메모 3회 측정 · 가은메모 2는 GM2-PERF-001 값"; } }
+.rg { color: #666; font-size: 7.4pt; }
+.kpi { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5pt; margin: 6pt 0; }
+.kpi div { border: 0.6pt solid #e0c58f; border-radius: 3pt; padding: 5pt 6pt; background: #FDF8EE; }
+.kpi b { display: block; font-size: 15pt; color: #4a3a1a; }
+.kpi span { font-size: 7.8pt; color: #444; }
+svg { margin: 3pt 0 8pt; }
+</style></head><body>
+<section class="cover">
+  <div class="band"></div>
+  <h1>Windows 스티커 메모 대 가은메모 2<br>성능 비교 보고서</h1>
+  <div class="sub">같은 PC · 같은 지표 · 같은 타이핑 시나리오 — 스티커 메모는 새로 측정, 가은메모 2는 GM2-PERF-001의 측정값</div>
+  <table><tbody>
+    <tr><th style="width:24%">문서 번호</th><td>GM2-PERF-002</td><th style="width:16%">개정</th><td>Rev 1.0 (2026-11-23)</td></tr>
+    <tr><th>비교 대상</th><td colspan="3"><b>스티커 메모</b> Microsoft Sticky Notes 6.1.4.0 — UWP(XAML) + .NET Native, 설치본 그대로 · <b>가은메모 2</b> 2.0.0-p7 — Rust + Win32(GDI, RichEdit 5.0, SQLite)</td></tr>
+    <tr><th>측정 환경</th><td colspan="3">AMD Ryzen AI 5 435 (논리 CPU 12개), RAM 16 GB, Windows 11 Home 10.0.26200, 2560×1600 @150 %, 단일 모니터</td></tr>
+    <tr><th>관련 문서</th><td colspan="3">GM2-PERF-001 (v1.1 대 v2, 2026-11-17) · GM2-TDR-001 기술 보고서 Rev 3.5</td></tr>
+  </tbody></table>
+  <div class="abstract"><h3>요약</h3>
+  <div class="kpi">
+    <div><b>19배 적음</b><span>개인 메모리<br>스티커 55.4 MB → 가은 2.9 MB</span></div>
+    <div><b>12배 적음</b><span>타이핑 중 CPU<br>37.8 % → 3.15 %</span></div>
+    <div><b>17배 빠름</b><span>실행 → 창<br>1,303 ms → 77 ms</span></div>
+    <div><b>0.070 % / 0.000 %</b><span>유휴 CPU (60 s)<br>둘 다 사실상 0</span></div>
+  </div>
+  <p>Windows에 들어 있는 스티커 메모(6.1.4)를 이 PC에서 3회 실행해, 가은메모 2를 잰 것과 같은 지표로 쟀다. 스티커 메모는 사용자의 메모 11개가 저장된 상태 그대로 목록 창이 뜨고, 타이핑은 새 메모 하나에 초당 ≈16.7자로 30초 넣었다(끝나면 그 메모는 지움). 가은메모 2는 다시 재지 않고 GM2-PERF-001의 값(메모 1개, 같은 문장·같은 속도)을 썼다. 결과: 스티커 메모는 <b>프로세스 1개</b>이지만 개인 메모리가 55.4 MB로 가은메모 2 메모 1개(2.9 MB)의 약 19배이고, 타이핑 중 CPU는 37.8 % 대 3.15 %로 약 12배다. 가만히 있을 때는 둘 다 CPU를 거의 쓰지 않는다. 스티커 메모 창은 Windows 공용 프로세스(ApplicationFrameHost, RuntimeBroker)의 도움을 받는데, 그 몫(시작 뒤 약 4.1 MB 늘어남)은 위 숫자에 들어 있지 않다.</p>
+  </div>
+</section>
+
+<h2 id="s1"><span class="no">1.</span>한눈에 보기</h2>
+<table><caption>표 1. 핵심 비교 (중앙값) <span class="M">측정</span></caption>
+<thead><tr><th style="width:34%">지표</th><th class="num">스티커 메모<br><span class="rg">목록 창, 메모 11개 저장</span></th><th class="num">가은메모 2<br><span class="rg">메모 1개 열림</span></th><th class="num">가은메모 2<br><span class="rg">메모 10개 열림</span></th><th class="num">차이<br><span class="rg">스티커 ÷ 가은(1개)</span></th></tr></thead>
+<tbody><tr><td>개인 메모리 (MB)</td><td class='num'><b>55.4</b></td><td class='num'>2.9</td><td class='num'>3.1</td><td class='num'><b>19배</b></td></tr><tr><td>작업 집합 (MB)</td><td class='num'><b>140.5</b></td><td class='num'>19.7</td><td class='num'>20.1</td><td class='num'><b>7.1배</b></td></tr><tr><td>프로세스 수</td><td class='num'><b>1</b></td><td class='num'>1</td><td class='num'>1</td><td class='num'><b>1.0배</b></td></tr><tr><td>핸들</td><td class='num'><b>1,858</b></td><td class='num'>200</td><td class='num'>218</td><td class='num'><b>9.3배</b></td></tr><tr><td>GDI / USER 개체</td><td class='num'>13 / 45</td><td class='num'>39 / 18</td><td class='num'>39 / 45</td><td class='num'>—</td></tr><tr><td>유휴 CPU (%, 60 s)</td><td class='num'><b>0.070</b></td><td class='num'>0.000</td><td class='num'>0.000</td><td class='num'><b>—</b></td></tr><tr><td>타이핑 CPU (%, 30 s, ≈16.7자/s)</td><td class='num'><b>37.80</b></td><td class='num'>3.15</td><td class='num'>3.11</td><td class='num'><b>12배</b></td></tr>
+<tr><td>시작: 실행 → 창</td><td class='num'><b>1,303 ms</b></td><td class='num'>77 ms</td><td class='num'>308 ms</td><td class='num'><b>17배</b></td></tr>
+</tbody></table>
+<p class="small">시작 시간의 끝점이 다르다: 스티커 메모는 바깥에서 본 "첫 창이 보인 순간"(셸 실행 포함), 가은메모 2는 앱 안에서 잰 "메모 창과 본문이 채워진 순간". 스티커 메모는 셸이 UWP 앱을 활성화해 프로세스가 생기기까지만 1,070 ms가 걸렸다 — 사용자가 시작 메뉴로 실행할 때도 거치는 단계다. 그래서 시작 시간 배수는 크기 정도로만 읽는다. 스티커 메모가 창을 띄운 뒤 일을 마치고 CPU가 가라앉기까지는 3,194 ms였다.</p>
+<svg viewBox="0 0 640 98" width="100%" xmlns="http://www.w3.org/2000/svg" font-family="Malgun Gothic" font-size="10">
+<text x="0" y="12" font-weight="700" font-size="11">개인 메모리 (MB, 중앙값; 스티커는 목록 창)</text>
+<rect x="430" y="3" width="10" height="10" fill="#B7791F"/><text x="444" y="12">스티커 메모</text>
+<rect x="530" y="3" width="10" height="10" fill="#534AB7"/><text x="544" y="12">가은메모 2</text>
+<text x="0" y="37">메모 창 1개</text>
+<rect x="150" y="24" width="400.0" height="10" fill="#B7791F"/>
+<text x="554.0" y="33">55.4 MB</text>
+<rect x="150" y="36" width="20.8" height="10" fill="#534AB7"/>
+<text x="174.8" y="45">2.9 MB</text>
+<text x="0" y="67">가은 메모 10개</text>
+<rect x="150" y="66" width="22.4" height="10" fill="#534AB7"/>
+<text x="176.4" y="75">3.1 MB</text>
+</svg>
+<svg viewBox="0 0 640 68" width="100%" xmlns="http://www.w3.org/2000/svg" font-family="Malgun Gothic" font-size="10">
+<text x="0" y="12" font-weight="700" font-size="11">타이핑 중 CPU (%, 초당 ≈16.7자, 중앙값)</text>
+<rect x="430" y="3" width="10" height="10" fill="#B7791F"/><text x="444" y="12">스티커 메모</text>
+<rect x="530" y="3" width="10" height="10" fill="#534AB7"/><text x="544" y="12">가은메모 2</text>
+<text x="0" y="37">새 메모에 입력</text>
+<rect x="150" y="24" width="400.0" height="10" fill="#B7791F"/>
+<text x="554.0" y="33">37.8 %</text>
+<rect x="150" y="36" width="33.3" height="10" fill="#534AB7"/>
+<text x="187.3" y="45">3.1 %</text>
+</svg>
+<svg viewBox="0 0 640 68" width="100%" xmlns="http://www.w3.org/2000/svg" font-family="Malgun Gothic" font-size="10">
+<text x="0" y="12" font-weight="700" font-size="11">시작: 실행 → 창 보임 (ms, 중앙값)</text>
+<rect x="430" y="3" width="10" height="10" fill="#B7791F"/><text x="444" y="12">스티커 메모</text>
+<rect x="530" y="3" width="10" height="10" fill="#534AB7"/><text x="544" y="12">가은메모 2</text>
+<text x="0" y="37">첫 창</text>
+<rect x="150" y="24" width="400.0" height="10" fill="#B7791F"/>
+<text x="554.0" y="33">1,303 ms</text>
+<rect x="150" y="36" width="23.6" height="10" fill="#534AB7"/>
+<text x="177.6" y="45">77 ms</text>
+</svg>
+
+<h2 id="s2" style="break-before:page"><span class="no">2.</span>측정 방법</h2>
+<ul>
+<li><b>스티커 메모</b>: 설치본(Microsoft.MicrosoftStickyNotes 6.1.4.0)을 그대로 썼다. 사용자의 메모 11개(열린 메모 0개)가 저장된 상태라 실행하면 목록 창이 뜬다. 메모를 따로 만들어 넣지 않았다 — 저장소가 계정 동기화와 묶여 있어 시험 데이터를 넣을 수 없다. 메모 내용은 읽지 않았고, 개수만 실행 전후로 셌다.</li>
+<li><b>순서</b>: 셸로 실행(<code>shell:AppsFolder\…!App</code>) → 프로세스·첫 창 시각 → CPU가 가라앉을 때까지(250 ms 구간 두 번 연속 한 코어의 2 % 미만) → 창이 뜬 지 8 s 뒤 메모리·개체 → 유휴 60 s → Ctrl+N으로 새 메모 → 30 s 타이핑 → 타이핑 뒤 메모리 → 측정용 메모 삭제(Ctrl+D, 삭제) → 종료. 회차 사이 10 s.</li>
+<li><b>타이핑</b>: 가은메모 2와 같은 문장("가나다라 abc 한글 입력 ")을 60 ms마다 한 글자(초당 ≈16.7자), 24번째마다 줄바꿈. 스티커 메모는 다른 프로세스라 <code>SendInput</code>(유니코드 글자 키, IME를 거치지 않음)으로 넣었고, 키마다 먼저 스티커 메모가 앞에 있는지 확인했다(아니면 멈춤 — 멈춘 회차 없음).</li>
+<li><b>잰 방법</b>: GM2-PERF-001과 같은 코드(<code>compare.py</code>)로 프로세스 트리의 개인 바이트·작업 집합·핸들·스레드·GDI/USER 개체를 합산하고, CPU는 <code>QueryProcessCycleTime</code>(사이클)을 이 PC의 사이클/ms(1,982 k/ms, 같은 실행에서 보정)로 나눴다.</li>
+<li><b>가은메모 2</b>: 다시 재지 않았다. GM2-PERF-001(2026-11-17, 2.0.0-p7, 3회 중앙값)의 v2 값이다. 그 뒤 고친 것(p7.1 목록 그리기, p7.2 한글 조합 중 저장)은 이 지표들에 영향이 없는 경로다.</li>
+</ul>
+
+<h2 id="s3"><span class="no">3.</span>스티커 메모 전체 결과</h2>
+<table><caption>표 2. 스티커 메모 — 중앙값 (최소–최대), 3회 <span class="M">측정</span></caption>
+<thead><tr><th style="width:55%">지표</th><th class="num">스티커 메모</th></tr></thead>
+<tbody><tr><td>셸 실행 → 프로세스 생김 (ms)</td><td class='num'><b>1,070</b> <span class='rg'>(998–1,266)</span></td></tr><tr><td>셸 실행 → 첫 창 보임 (ms)</td><td class='num'><b>1,303</b> <span class='rg'>(1,236–1,489)</span></td></tr><tr><td>셸 실행 → CPU가 가라앉음 (ms)</td><td class='num'><b>3,194</b> <span class='rg'>(3,159–3,955)</span></td></tr><tr><td>개인 메모리 (MB)</td><td class='num'><b>55.4</b> <span class='rg'>(55.3–55.6)</span></td></tr><tr><td>작업 집합 (MB)</td><td class='num'><b>140.5</b> <span class='rg'>(140.4–140.6)</span></td></tr><tr><td>프로세스 수</td><td class='num'><b>1</b></td></tr><tr><td>핸들</td><td class='num'><b>1,858</b> <span class='rg'>(1,849–1,866)</span></td></tr><tr><td>스레드</td><td class='num'><b>53</b> <span class='rg'>(52–53)</span></td></tr><tr><td>GDI 개체</td><td class='num'><b>13</b></td></tr><tr><td>USER 개체</td><td class='num'><b>45</b></td></tr><tr><td>유휴 CPU (%, 60 s)</td><td class='num'><b>0.070</b> <span class='rg'>(0.066–0.104)</span></td></tr><tr><td>타이핑 CPU (%, 30 s)</td><td class='num'><b>37.80</b> <span class='rg'>(37.13–39.38)</span></td></tr><tr><td>타이핑한 글자 수</td><td class='num'><b>501</b></td></tr><tr><td>타이핑 뒤 개인 메모리 (MB)</td><td class='num'><b>65.1</b> <span class='rg'>(64.4–65.4)</span></td></tr><tr><td>타이핑 뒤 작업 집합 (MB)</td><td class='num'><b>152.4</b> <span class='rg'>(151.7–152.6)</span></td></tr><tr><td>타이핑 뒤 핸들</td><td class='num'><b>1,980</b> <span class='rg'>(1,965–1,992)</span></td></tr></tbody></table>
+<table><caption>표 3. 회차별 값 <span class="M">측정</span></caption>
+<thead><tr><th>회차</th><th class="num">창 보임 ms</th><th class="num">가라앉음 ms</th><th class="num">개인 MB</th><th class="num">유휴 CPU %</th><th class="num">타이핑 CPU %</th><th class="num">글자</th><th class="num">메모 수 (전 → 후)</th></tr></thead>
+<tbody><tr><td>1</td><td class='num'>1,303</td><td class='num'>3,194</td><td class='num'>55.6</td><td class='num'>0.070</td><td class='num'>39.4</td><td class='num'>501</td><td class='num'>11 → 11</td></tr><tr><td>2</td><td class='num'>1,489</td><td class='num'>3,955</td><td class='num'>55.3</td><td class='num'>0.066</td><td class='num'>37.1</td><td class='num'>501</td><td class='num'>11 → 11</td></tr><tr><td>3</td><td class='num'>1,236</td><td class='num'>3,159</td><td class='num'>55.4</td><td class='num'>0.104</td><td class='num'>37.8</td><td class='num'>501</td><td class='num'>11 → 11</td></tr></tbody></table>
+<p class="small">본 측정 전에 짧은 시험 실행과 정리 작업으로 앱을 몇 번 띄웠으므로 세 회차 모두 디스크 캐시가 데워진 상태다(가은메모 2도 데운 뒤 측정). 메모 수는 매 회차 같은 값으로 돌아왔다(모두 같음).</p>
+
+<h2 id="s4"><span class="no">4.</span>Windows 공용 프로세스 몫</h2>
+<table><caption>표 4. 스티커 메모 실행 전 → 창이 뜬 뒤, 공용 프로세스의 개인 메모리 증가 (MB, 중앙값) <span class="M">측정</span></caption>
+<thead><tr><th style="width:50%">프로세스</th><th class="num">증가</th></tr></thead>
+<tbody><tr><td>ApplicationFrameHost.exe</td><td class='num'>2.9</td></tr><tr><td>RuntimeBroker.exe</td><td class='num'>1.2</td></tr></tbody></table>
+<p class="small">UWP 앱의 창 틀은 ApplicationFrameHost가 그리고, 권한 확인은 RuntimeBroker가 맡는다. 둘 다 다른 앱과 함께 쓰는 프로세스라 표 1에 넣지 않았다. 증가분에는 그 시간에 다른 앱이 쓴 몫이 섞일 수 있어 참고값이다. 가은메모 2는 일반 Win32 창이라 이런 몫이 없다.</p>
+
+<h2 id="s5"><span class="no">5.</span>가은메모 2 기준값 (GM2-PERF-001)</h2>
+<table><caption>표 5. 가은메모 2 — 중앙값, 3회 (2026-11-17) <span class="M">측정</span></caption>
+<thead><tr><th style="width:28%">경우</th><th class="num">시작 ms</th><th class="num">개인 MB</th><th class="num">프로세스</th><th class="num">유휴 CPU %</th><th class="num">타이핑 CPU %</th></tr></thead>
+<tbody><tr><td>트레이만</td><td class='num'>—</td><td class='num'>2.0</td><td class='num'>1</td><td class='num'>0.000</td><td class='num'>—</td></tr><tr><td>메모 1개</td><td class='num'>77</td><td class='num'>2.9</td><td class='num'>1</td><td class='num'>0.000</td><td class='num'>3.15</td></tr><tr><td>메모 10개</td><td class='num'>308</td><td class='num'>3.1</td><td class='num'>1</td><td class='num'>0.000</td><td class='num'>3.11</td></tr><tr><td>메모 50개</td><td class='num'>682</td><td class='num'>3.6</td><td class='num'>1</td><td class='num'>0.000</td><td class='num'>3.14</td></tr><tr><td>사진 10장 메모 1개</td><td class='num'>120</td><td class='num'>4.3</td><td class='num'>1</td><td class='num'>0.000</td><td class='num'>3.25</td></tr></tbody></table>
+
+<h2 id="s6"><span class="no">6.</span>설치 크기</h2>
+<table><caption>표 6. 설치·배포 크기 <span class="M">측정</span></caption>
+<thead><tr><th style="width:36%">항목</th><th class="num">스티커 메모</th><th class="num">가은메모 2</th></tr></thead><tbody>
+<tr><td>앱 설치 폴더</td><td class="num">38.6 MB (본체 DLL 35.57 MB)</td><td class="num">2.2 MB (exe 1개)</td></tr>
+<tr><td>함께 필요한 런타임</td><td><ul style="margin:0"><li>Microsoft.NET.Native.Framework.2.2 12.8 MB</li><li>Microsoft.VCLibs.140.00 2.1 MB</li><li>Microsoft.NET.Native.Runtime.2.2 0.5 MB</li></ul></td><td>없음</td></tr>
+<tr><td>설치 파일</td><td>Microsoft Store / Windows 기본 포함</td><td class="num">1,097,560 B</td></tr>
+<tr><td>앱 데이터 폴더 (지금)</td><td class="num">4.3 MB (메모 11개)</td><td>—</td></tr>
+</tbody></table>
+
+<h2 id="s7"><span class="no">7.</span>한계</h2>
+<ul>
+<li><b>조건이 완전히 같지 않다.</b> 스티커 메모는 사용자의 메모 11개가 든 실제 저장소와 목록 창 상태로, 가은메모 2는 시험 메모 1개(≈1 KB 서식 본문)가 열린 상태로 쟀다. 스티커 메모 타이핑 중에는 목록 창과 새 메모 창 두 개가 떠 있었다.</li>
+<li><b>측정 날짜가 다르다.</b> 이 PC는 같은 빌드도 빠른 상태와 약 2.3배 느린 상태가 섞여 나온다(기술 보고서 13.2절). 두 앱을 번갈아 재지 않았으므로 시작 시간·CPU 비교에는 이 오차가 들어 있다. 메모리·프로세스 수는 이 영향을 받지 않는다.</li>
+<li><b>입력 경로가 다르다.</b> 가은메모 2는 <code>WM_CHAR</code>를 창에 직접, 스티커 메모는 <code>SendInput</code>으로 키보드 입력 경로를 거쳤다. 시스템의 입력 처리 몫은 앱 프로세스 CPU에 들어가지 않지만, 앱이 키 이벤트를 받는 단계가 조금 더 길다.</li>
+<li><b>창 상태가 다르다.</b> 스티커 메모는 실제 화면에 떠 있고 앞에 있었다. 가은메모 2 시험 창은 화면 밖이었다. 스티커 메모의 계정 동기화는 측정 중에도 켜져 있었다(측정용 메모가 동기화될 수 있었음).</li>
+<li>시작 시간은 끝점의 뜻이 다르다(1장 표 아래 설명).</li>
+</ul>
+<p class="small">원자료: <code>gaeunmemo2/bench/results/sticky_notes.jsonl</code>(스티커 메모), <code>compare_v11_v2.jsonl</code>(가은메모 2). 측정 스크립트: <code>bench/compare/sticky.py</code>, 보고서: <code>bench/compare/sticky_report.py</code>.</p>
+</body></html>

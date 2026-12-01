@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8">
+<title>GaeunMemo v1.1 대 v2 성능 비교 보고서</title>
+<link rel="stylesheet" href="report.css">
+<style>
+@page { @top-left { content: "GaeunMemo v1.1 대 v2 — 성능 비교 보고서"; } @top-right { content: "GM2-PERF-001 · Rev 1.0 · 2026-11-17"; } @bottom-left { content: "통제 측정 3회 번갈아 · 실사용 측정"; } }
+.rg { color: #666; font-size: 7.4pt; }
+tr.grp td { background: #E9E7F7 !important; font-weight: 700; }
+.kpi { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5pt; margin: 6pt 0; }
+.kpi div { border: 0.6pt solid #b9b4e6; border-radius: 3pt; padding: 5pt 6pt; background: #F7F6FD; }
+.kpi b { display: block; font-size: 15pt; color: #2d2a4a; }
+.kpi span { font-size: 7.8pt; color: #444; }
+svg { margin: 3pt 0 8pt; }
+</style></head><body>
+<section class="cover">
+  <div class="band"></div>
+  <h1>GaeunMemo v1.1 대 v2<br>성능 비교 보고서</h1>
+  <div class="sub">같은 PC · 같은 시험 데이터 · 같은 시나리오로 두 버전을 번갈아 측정한 결과</div>
+  <table><tbody>
+    <tr><th style="width:24%">문서 번호</th><td>GM2-PERF-001</td><th style="width:16%">개정</th><td>Rev 1.0 (2026-11-17)</td></tr>
+    <tr><th>비교 대상</th><td colspan="3"><b>v1.1</b> 1.1.0 — Tauri 2.12.5 + WebView2 157.0.4341.46 (Chromium) · <b>v2</b> 2.0.0-p7 — Rust + Win32(GDI, RichEdit 5.0, SQLite)</td></tr>
+    <tr><th>측정 환경</th><td colspan="3">AMD Ryzen AI 5 435 (논리 CPU 12개), RAM 16 GB, Windows 11 Home 10.0.26200, 2560×1600 @150 %, 단일 모니터</td></tr>
+    <tr><th>관련 문서</th><td colspan="3">GM2-TDR-001 기술 보고서 Rev 3.5 (13장 성능, 13.11절 P6)</td></tr>
+  </tbody></table>
+  <div class="abstract"><h3>요약</h3>
+  <div class="kpi">
+    <div><b>35배 적음</b><span>메모 1개 개인 메모리<br>102.0 MB → 2.9 MB</span></div>
+    <div><b>132배 적음</b><span>메모 50개 개인 메모리<br>467.8 MB → 3.6 MB</span></div>
+    <div><b>8.0배 빠름</b><span>메모 10개 시작<br>2,476 ms → 308 ms</span></div>
+    <div><b>9.4배 적음</b><span>타이핑 중 CPU (메모 1개)<br>29.6 % → 3.15 %</span></div>
+  </div>
+  <p>두 버전을 같은 PC에서 같은 시험 데이터(본문 ≈1 KB 서식 메모 0·1·10·50개, 4000×3000 사진 10장이 든 메모)로 3회씩 번갈아 쟀다. v2는 모든 경우에 <b>프로세스 1개</b>, 개인 메모리 2–4 MB이고, v1.1은 메모 창이 하나라도 있으면 WebView2(Chromium) 프로세스 6개가 붙어 <b>프로세스 7개</b>, 100 MB 이상이며 메모 수에 따라 늘어난다(50개 467.8 MB). 시작은 메모 50개에서 v1.1 15.5 s 대 v2 682 ms. 메모 창이 떠 있기만 해도 v1.1은 Chromium의 그리기·합성 때문에 유휴 CPU를 쓰고(메모 1개 1.40 %), v2는 0 %다. 키 하나의 처리 시간은 두 버전 모두 수 ms 이내로 체감 차이는 작지만, 그 일을 하는 데 드는 CPU는 v1.1이 약 9.4배다. 예외는 <b>트레이만</b> 떠 있을 때다: v1.1은 창이 없으면 WebView2를 띄우지 않아 1.8 MB로 v2(2.0 MB)보다 조금 작다 — v2는 이때도 저장소(SQLite)를 열어 둔다.</p>
+  </div>
+</section>
+
+<h2 id="s1"><span class="no">1.</span>한눈에 보기</h2>
+<table><caption>표 1. 핵심 비교 (중앙값, 3회) <span class="M">측정</span></caption>
+<thead><tr><th style="width:15%">경우</th><th class="num">v1.1 메모리</th><th class="num">v2 메모리</th><th class="num">차이</th><th class="num">v1.1 시작</th><th class="num">v2 시작</th><th class="num">차이</th><th class="num">v1.1 타이핑 CPU</th><th class="num">v2 타이핑 CPU</th></tr></thead>
+<tbody><tr><td>트레이만</td><td class='num'>1.8 MB</td><td class='num'>2.0 MB</td><td class='num'><b>0.9배</b></td><td class='num'>—</td><td class='num'>—</td><td class='num'><b>—</b></td><td class='num'>—</td><td class='num'>—</td></tr><tr><td>메모 1개</td><td class='num'>102.0 MB</td><td class='num'>2.9 MB</td><td class='num'><b>35배</b></td><td class='num'>840 ms</td><td class='num'>77 ms</td><td class='num'><b>11배</b></td><td class='num'>29.6 %</td><td class='num'>3.15 %</td></tr><tr><td>메모 10개</td><td class='num'>175.2 MB</td><td class='num'>3.1 MB</td><td class='num'><b>56배</b></td><td class='num'>2,476 ms</td><td class='num'>308 ms</td><td class='num'><b>8.0배</b></td><td class='num'>27.3 %</td><td class='num'>3.11 %</td></tr><tr><td>메모 50개</td><td class='num'>467.8 MB</td><td class='num'>3.6 MB</td><td class='num'><b>132배</b></td><td class='num'>15,542 ms</td><td class='num'>682 ms</td><td class='num'><b>23배</b></td><td class='num'>32.3 %</td><td class='num'>3.14 %</td></tr><tr><td>사진 10장 메모 1개</td><td class='num'>112.5 MB</td><td class='num'>4.3 MB</td><td class='num'><b>26배</b></td><td class='num'>875 ms</td><td class='num'>120 ms</td><td class='num'><b>7.3배</b></td><td class='num'>27.1 %</td><td class='num'>3.25 %</td></tr></tbody></table>
+<svg viewBox="0 0 640 188" width="100%" xmlns="http://www.w3.org/2000/svg" font-family="Malgun Gothic" font-size="10">
+<text x="0" y="12" font-weight="700" font-size="11">개인 메모리 (MB, 중앙값)</text>
+<rect x="470" y="3" width="10" height="10" fill="#C2410C"/><text x="484" y="12">v1.1</text>
+<rect x="530" y="3" width="10" height="10" fill="#534AB7"/><text x="544" y="12">v2</text>
+<text x="0" y="37">트레이만</text>
+<rect x="120" y="24" width="1.7" height="10" fill="#C2410C"/>
+<text x="125.7" y="33">1.8 MB</text>
+<rect x="120" y="36" width="1.8" height="10" fill="#534AB7"/>
+<text x="125.8" y="45">2.0 MB</text>
+<text x="0" y="67">메모 1개</text>
+<rect x="120" y="54" width="93.8" height="10" fill="#C2410C"/>
+<text x="217.8" y="63">102.0 MB</text>
+<rect x="120" y="66" width="2.6" height="10" fill="#534AB7"/>
+<text x="126.6" y="75">2.9 MB</text>
+<text x="0" y="97">메모 10개</text>
+<rect x="120" y="84" width="161.1" height="10" fill="#C2410C"/>
+<text x="285.1" y="93">175.2 MB</text>
+<rect x="120" y="96" width="2.9" height="10" fill="#534AB7"/>
+<text x="126.9" y="105">3.1 MB</text>
+<text x="0" y="127">메모 50개</text>
+<rect x="120" y="114" width="430.0" height="10" fill="#C2410C"/>
+<text x="554.0" y="123">467.8 MB</text>
+<rect x="120" y="126" width="3.3" height="10" fill="#534AB7"/>
+<text x="127.3" y="135">3.6 MB</text>
+<text x="0" y="157">사진 10장 메모 1개</text>
+<rect x="120" y="144" width="103.4" height="10" fill="#C2410C"/>
+<text x="227.4" y="153">112.5 MB</text>
+<rect x="120" y="156" width="4.0" height="10" fill="#534AB7"/>
+<text x="128.0" y="165">4.3 MB</text>
+</svg>
+<svg viewBox="0 0 640 158" width="100%" xmlns="http://www.w3.org/2000/svg" font-family="Malgun Gothic" font-size="10">
+<text x="0" y="12" font-weight="700" font-size="11">시작 시간: 마지막 메모 내용이 준비될 때까지 (ms, 중앙값)</text>
+<rect x="470" y="3" width="10" height="10" fill="#C2410C"/><text x="484" y="12">v1.1</text>
+<rect x="530" y="3" width="10" height="10" fill="#534AB7"/><text x="544" y="12">v2</text>
+<text x="0" y="37">메모 1개</text>
+<rect x="120" y="24" width="23.2" height="10" fill="#C2410C"/>
+<text x="147.2" y="33">840 ms</text>
+<rect x="120" y="36" width="2.1" height="10" fill="#534AB7"/>
+<text x="126.1" y="45">77 ms</text>
+<text x="0" y="67">메모 10개</text>
+<rect x="120" y="54" width="68.5" height="10" fill="#C2410C"/>
+<text x="192.5" y="63">2,476 ms</text>
+<rect x="120" y="66" width="8.5" height="10" fill="#534AB7"/>
+<text x="132.5" y="75">308 ms</text>
+<text x="0" y="97">메모 50개</text>
+<rect x="120" y="84" width="430.0" height="10" fill="#C2410C"/>
+<text x="554.0" y="93">15,542 ms</text>
+<rect x="120" y="96" width="18.9" height="10" fill="#534AB7"/>
+<text x="142.9" y="105">682 ms</text>
+<text x="0" y="127">사진 10장 메모 1개</text>
+<rect x="120" y="114" width="24.2" height="10" fill="#C2410C"/>
+<text x="148.2" y="123">875 ms</text>
+<rect x="120" y="126" width="3.3" height="10" fill="#534AB7"/>
+<text x="127.3" y="135">120 ms</text>
+</svg>
+<svg viewBox="0 0 640 158" width="100%" xmlns="http://www.w3.org/2000/svg" font-family="Malgun Gothic" font-size="10">
+<text x="0" y="12" font-weight="700" font-size="11">타이핑 중 CPU (%, 초당 ≈16.7자, 중앙값)</text>
+<rect x="470" y="3" width="10" height="10" fill="#C2410C"/><text x="484" y="12">v1.1</text>
+<rect x="530" y="3" width="10" height="10" fill="#534AB7"/><text x="544" y="12">v2</text>
+<text x="0" y="37">메모 1개</text>
+<rect x="120" y="24" width="393.2" height="10" fill="#C2410C"/>
+<text x="517.2" y="33">29.6 %</text>
+<rect x="120" y="36" width="41.8" height="10" fill="#534AB7"/>
+<text x="165.8" y="45">3.1 %</text>
+<text x="0" y="67">메모 10개</text>
+<rect x="120" y="54" width="363.3" height="10" fill="#C2410C"/>
+<text x="487.3" y="63">27.3 %</text>
+<rect x="120" y="66" width="41.3" height="10" fill="#534AB7"/>
+<text x="165.3" y="75">3.1 %</text>
+<text x="0" y="97">메모 50개</text>
+<rect x="120" y="84" width="430.0" height="10" fill="#C2410C"/>
+<text x="554.0" y="93">32.3 %</text>
+<rect x="120" y="96" width="41.8" height="10" fill="#534AB7"/>
+<text x="165.8" y="105">3.1 %</text>
+<text x="0" y="127">사진 10장 메모 1개</text>
+<rect x="120" y="114" width="360.5" height="10" fill="#C2410C"/>
+<text x="484.5" y="123">27.1 %</text>
+<rect x="120" y="126" width="43.2" height="10" fill="#534AB7"/>
+<text x="167.2" y="135">3.2 %</text>
+</svg>
+<svg viewBox="0 0 640 188" width="100%" xmlns="http://www.w3.org/2000/svg" font-family="Malgun Gothic" font-size="10">
+<text x="0" y="12" font-weight="700" font-size="11">유휴 CPU (%, 60 s, 중앙값)</text>
+<rect x="470" y="3" width="10" height="10" fill="#C2410C"/><text x="484" y="12">v1.1</text>
+<rect x="530" y="3" width="10" height="10" fill="#534AB7"/><text x="544" y="12">v2</text>
+<text x="0" y="37">트레이만</text>
+<rect x="120" y="24" width="1.5" height="10" fill="#C2410C"/>
+<text x="125.5" y="33">0.00 %</text>
+<rect x="120" y="36" width="1.5" height="10" fill="#534AB7"/>
+<text x="125.5" y="45">0.00 %</text>
+<text x="0" y="67">메모 1개</text>
+<rect x="120" y="54" width="130.0" height="10" fill="#C2410C"/>
+<text x="254.0" y="63">1.40 %</text>
+<rect x="120" y="66" width="1.5" height="10" fill="#534AB7"/>
+<text x="125.5" y="75">0.00 %</text>
+<text x="0" y="97">메모 10개</text>
+<rect x="120" y="84" width="168.1" height="10" fill="#C2410C"/>
+<text x="292.1" y="93">1.80 %</text>
+<rect x="120" y="96" width="1.5" height="10" fill="#534AB7"/>
+<text x="125.5" y="105">0.00 %</text>
+<text x="0" y="127">메모 50개</text>
+<rect x="120" y="114" width="430.0" height="10" fill="#C2410C"/>
+<text x="554.0" y="123">4.62 %</text>
+<rect x="120" y="126" width="1.5" height="10" fill="#534AB7"/>
+<text x="125.5" y="135">0.00 %</text>
+<text x="0" y="157">사진 10장 메모 1개</text>
+<rect x="120" y="144" width="136.6" height="10" fill="#C2410C"/>
+<text x="260.6" y="153">1.47 %</text>
+<rect x="120" y="156" width="1.5" height="10" fill="#534AB7"/>
+<text x="125.5" y="165">0.00 %</text>
+</svg>
+
+<h2 id="s2" style="break-before:page"><span class="no">2.</span>측정 방법</h2>
+<ul>
+<li><b>v1.1</b>: 설치본은 건드리지 않고, v1.1 소스(1.1.0)를 임시 폴더에 복사해 <b>측정용으로만</b> 고친 빌드를 썼다. 바꾼 것: 앱 ID(<code>com.gaeunmemo.bench</code> — 실행 중인 v1.1과 단일 실행·WebView2 폴더가 섞이지 않게), 자동 실행·트레이 끔, 시험 창을 화면 밖(−15000)에 두기, 화면 밖 창도 Chromium이 보이는 창처럼 계속 그리게(<code>CalculateNativeWinOcclusion</code> 끔 — 실제 사용에서 보이는 메모 창과 같은 상태), 시점 표시(내용 준비·첫 프레임)와 타이핑 장치. 데이터는 <code>APPDATA</code>를 시험 폴더로 돌려 v1.1 자신의 저장 코드로 읽고 썼다. 그리기·저장·WebView2 설정(GPU 끔 등)은 v1.1 그대로.</li>
+<li><b>v2</b>: 설치본과 같은 소스의 릴리스 빌드, <code>--mode p6bench</code>(앱과 같은 시작 경로, 화면 밖 창, 포커스 없음).</li>
+<li><b>시나리오</b>: 트레이만(v1.1은 로그온 자동 실행처럼 <code>--autostart</code> — 손으로 실행하면 목록 창을 연다), 열린 메모 1·10·50개(같은 본문 ≈1 KB, 굵게·기울임·목록 포함), 사진 10장(4000×3000 JPEG, 1.16 MB씩)이 이미 저장된 메모 1개. 시작 → 8 s 안정 → 메모리·개체 → 유휴 60 s → 타이핑 30 s(초당 ≈16.7자, 24자마다 줄바꿈, 같은 문장).</li>
+<li><b>순서</b>: 경우마다 v1.1·v2를 번갈아(회차마다 순서도 바꿈) 3회. 첫 실행 전 두 앱 모두 한 번 데워 둠(기록 안 함). 이 PC는 같은 빌드도 빠른 상태와 느린 상태가 섞여 나오므로(기술 보고서 13.2절) 번갈아 재고 중앙값을 쓴다.</li>
+<li><b>잰 방법</b>: 프로세스 트리(부모 ID)의 개인 바이트·작업 집합·핸들·스레드·GDI/USER 개체를 합산. CPU는 <code>QueryProcessCycleTime</code>(사이클)을 이 PC의 사이클/ms(1,980 k/ms, 같은 실행에서 보정)로 나눔 — 15.6 ms 단위인 일반 CPU 시간보다 정확하다. 시작 시간은 프로세스를 띄운 순간부터 마지막 메모의 내용이 준비된 순간까지(v1.1: 페이지가 본문을 그려 넣은 시점, v2: 창과 RichEdit 본문이 채워진 시점).</li>
+<li><b>v2 타이핑</b>: 키 지연(4장)을 함께 재려고 키마다 동기로 보내고 본문을 바로 그리게 했다(<code>GM_TYPE_LATENCY</code>). 그래서 v2 타이핑 CPU(≈3.1 %)는 키를 대기열에 넣는 P6 측정(2.75–2.93 %, 기술 보고서 13.11절)보다 조금 높다.</li>
+<li><b>입력 방식 차이</b>: v1.1은 페이지 안에서 <code>execCommand('insertText')</code>로, v2는 <code>WM_CHAR</code>로 글자를 넣었다. 둘 다 키보드 장치·IME를 거치지 않고 앱의 편집·저장 경로부터 잰다.</li>
+</ul>
+
+<h2 id="s3"><span class="no">3.</span>경우별 전체 결과</h2>
+<table><caption>표 2. 경우별 측정값 — 중앙값 (최소–최대), 3회 <span class="M">측정</span></caption>
+<thead><tr><th style="width:40%">지표</th><th class="num">v1.1</th><th class="num">v2</th></tr></thead>
+<tbody><tr class='grp'><td colspan='3'>트레이만</td></tr><tr><td>개인 메모리 (MB)</td><td class='num'><b>1.8</b> <span class='rg'>(1.8–1.8)</span></td><td class='num'><b>2.0</b> <span class='rg'>(2.0–2.0)</span></td></tr><tr><td>작업 집합 (MB)</td><td class='num'><b>11.1</b> <span class='rg'>(11.0–11.1)</span></td><td class='num'><b>11.5</b> <span class='rg'>(11.5–11.5)</span></td></tr><tr><td>프로세스 수</td><td class='num'><b>1</b></td><td class='num'><b>1</b></td></tr><tr><td>핸들</td><td class='num'><b>129</b></td><td class='num'><b>139</b></td></tr><tr><td>GDI 개체</td><td class='num'><b>7</b></td><td class='num'><b>16</b></td></tr><tr><td>USER 개체</td><td class='num'><b>7</b></td><td class='num'><b>7</b></td></tr><tr><td>유휴 CPU (%, 60 s)</td><td class='num'><b>0.001</b> <span class='rg'>(0.001–0.003)</span></td><td class='num'><b>0.000</b> <span class='rg'>(0.000–0.026)</span></td></tr><tr><td>타이핑한 글자 수</td><td class='num'>—</td><td class='num'><b>0</b></td></tr><tr class='grp'><td colspan='3'>메모 1개</td></tr><tr><td>시작: 마지막 메모 내용 준비 (ms)</td><td class='num'><b>840</b> <span class='rg'>(834–843)</span></td><td class='num'><b>77</b> <span class='rg'>(73–171)</span></td></tr><tr><td>시작: v1.1 첫 그림 프레임 (ms)</td><td class='num'><b>847</b> <span class='rg'>(840–848)</span></td><td class='num'>—</td></tr><tr><td>개인 메모리 (MB)</td><td class='num'><b>102.0</b> <span class='rg'>(101.0–102.6)</span></td><td class='num'><b>2.9</b> <span class='rg'>(2.9–2.9)</span></td></tr><tr><td>작업 집합 (MB)</td><td class='num'><b>335.9</b> <span class='rg'>(335.5–336.7)</span></td><td class='num'><b>19.7</b> <span class='rg'>(19.7–19.7)</span></td></tr><tr><td>프로세스 수</td><td class='num'><b>7</b></td><td class='num'><b>1</b></td></tr><tr><td>핸들</td><td class='num'><b>3,033</b> <span class='rg'>(3,032–3,048)</span></td><td class='num'><b>200</b></td></tr><tr><td>GDI 개체</td><td class='num'><b>45</b></td><td class='num'><b>39</b></td></tr><tr><td>USER 개체</td><td class='num'><b>87</b> <span class='rg'>(86–87)</span></td><td class='num'><b>18</b></td></tr><tr><td>유휴 CPU (%, 60 s)</td><td class='num'><b>1.396</b> <span class='rg'>(1.362–1.508)</span></td><td class='num'><b>0.000</b></td></tr><tr><td>타이핑 CPU (%, 30 s)</td><td class='num'><b>29.57</b> <span class='rg'>(23.50–31.95)</span></td><td class='num'><b>3.15</b> <span class='rg'>(3.07–3.15)</span></td></tr><tr><td>타이핑한 글자 수</td><td class='num'><b>500</b></td><td class='num'><b>474</b> <span class='rg'>(473–474)</span></td></tr><tr class='grp'><td colspan='3'>메모 10개</td></tr><tr><td>시작: 마지막 메모 내용 준비 (ms)</td><td class='num'><b>2,476</b> <span class='rg'>(2,388–2,516)</span></td><td class='num'><b>308</b> <span class='rg'>(270–348)</span></td></tr><tr><td>시작: v1.1 첫 그림 프레임 (ms)</td><td class='num'><b>2,483</b> <span class='rg'>(2,396–2,525)</span></td><td class='num'>—</td></tr><tr><td>개인 메모리 (MB)</td><td class='num'><b>175.2</b> <span class='rg'>(174.7–175.7)</span></td><td class='num'><b>3.1</b> <span class='rg'>(3.1–3.1)</span></td></tr><tr><td>작업 집합 (MB)</td><td class='num'><b>458.5</b> <span class='rg'>(458.4–459.3)</span></td><td class='num'><b>20.1</b> <span class='rg'>(20.1–20.1)</span></td></tr><tr><td>프로세스 수</td><td class='num'><b>7</b></td><td class='num'><b>1</b></td></tr><tr><td>핸들</td><td class='num'><b>3,432</b> <span class='rg'>(3,423–3,441)</span></td><td class='num'><b>218</b></td></tr><tr><td>GDI 개체</td><td class='num'><b>148</b> <span class='rg'>(146–148)</span></td><td class='num'><b>39</b></td></tr><tr><td>USER 개체</td><td class='num'><b>225</b> <span class='rg'>(224–226)</span></td><td class='num'><b>45</b></td></tr><tr><td>유휴 CPU (%, 60 s)</td><td class='num'><b>1.805</b> <span class='rg'>(1.596–1.843)</span></td><td class='num'><b>0.000</b></td></tr><tr><td>타이핑 CPU (%, 30 s)</td><td class='num'><b>27.32</b> <span class='rg'>(27.23–27.46)</span></td><td class='num'><b>3.11</b> <span class='rg'>(2.82–3.12)</span></td></tr><tr><td>타이핑한 글자 수</td><td class='num'><b>500</b></td><td class='num'><b>475</b> <span class='rg'>(473–475)</span></td></tr><tr class='grp'><td colspan='3'>메모 50개</td></tr><tr><td>시작: 마지막 메모 내용 준비 (ms)</td><td class='num'><b>15,542</b> <span class='rg'>(15,328–15,947)</span></td><td class='num'><b>682</b> <span class='rg'>(660–697)</span></td></tr><tr><td>시작: v1.1 첫 그림 프레임 (ms)</td><td class='num'><b>15,548</b> <span class='rg'>(15,334–15,956)</span></td><td class='num'>—</td></tr><tr><td>개인 메모리 (MB)</td><td class='num'><b>467.8</b> <span class='rg'>(466.0–467.9)</span></td><td class='num'><b>3.6</b> <span class='rg'>(3.5–3.6)</span></td></tr><tr><td>작업 집합 (MB)</td><td class='num'><b>960.4</b> <span class='rg'>(960.1–963.0)</span></td><td class='num'><b>20.9</b> <span class='rg'>(20.9–20.9)</span></td></tr><tr><td>프로세스 수</td><td class='num'><b>7</b></td><td class='num'><b>1</b></td></tr><tr><td>핸들</td><td class='num'><b>5,108</b> <span class='rg'>(5,093–5,110)</span></td><td class='num'><b>298</b></td></tr><tr><td>GDI 개체</td><td class='num'><b>600</b> <span class='rg'>(600–625)</span></td><td class='num'><b>39</b></td></tr><tr><td>USER 개체</td><td class='num'><b>827</b> <span class='rg'>(826–878)</span></td><td class='num'><b>165</b></td></tr><tr><td>유휴 CPU (%, 60 s)</td><td class='num'><b>4.616</b> <span class='rg'>(4.239–4.653)</span></td><td class='num'><b>0.000</b></td></tr><tr><td>타이핑 CPU (%, 30 s)</td><td class='num'><b>32.34</b> <span class='rg'>(27.99–32.49)</span></td><td class='num'><b>3.14</b> <span class='rg'>(2.76–3.15)</span></td></tr><tr><td>타이핑한 글자 수</td><td class='num'><b>500</b></td><td class='num'><b>474</b> <span class='rg'>(473–474)</span></td></tr><tr class='grp'><td colspan='3'>사진 10장 메모 1개</td></tr><tr><td>시작: 마지막 메모 내용 준비 (ms)</td><td class='num'><b>875</b> <span class='rg'>(847–920)</span></td><td class='num'><b>120</b> <span class='rg'>(96–145)</span></td></tr><tr><td>시작: v1.1 첫 그림 프레임 (ms)</td><td class='num'><b>920</b> <span class='rg'>(893–972)</span></td><td class='num'>—</td></tr><tr><td>개인 메모리 (MB)</td><td class='num'><b>112.5</b> <span class='rg'>(112.3–113.3)</span></td><td class='num'><b>4.3</b> <span class='rg'>(4.3–4.3)</span></td></tr><tr><td>작업 집합 (MB)</td><td class='num'><b>410.2</b> <span class='rg'>(410.2–410.2)</span></td><td class='num'><b>21.3</b> <span class='rg'>(21.2–21.3)</span></td></tr><tr><td>프로세스 수</td><td class='num'><b>7</b></td><td class='num'><b>1</b></td></tr><tr><td>핸들</td><td class='num'><b>3,043</b> <span class='rg'>(3,039–3,047)</span></td><td class='num'><b>202</b></td></tr><tr><td>GDI 개체</td><td class='num'><b>45</b></td><td class='num'><b>40</b></td></tr><tr><td>USER 개체</td><td class='num'><b>86</b></td><td class='num'><b>19</b></td></tr><tr><td>유휴 CPU (%, 60 s)</td><td class='num'><b>1.467</b> <span class='rg'>(1.431–1.583)</span></td><td class='num'><b>0.000</b></td></tr><tr><td>타이핑 CPU (%, 30 s)</td><td class='num'><b>27.11</b> <span class='rg'>(21.30–31.22)</span></td><td class='num'><b>3.25</b> <span class='rg'>(2.85–3.34)</span></td></tr><tr><td>타이핑한 글자 수</td><td class='num'><b>500</b></td><td class='num'><b>474</b></td></tr></tbody></table>
+
+<h2 id="s4"><span class="no">4.</span>입력 지연</h2>
+<table><caption>표 3. 키 하나의 처리 시간 (ms, p50 / p95, 회차별 값의 중앙값) <span class="M">측정</span></caption>
+<thead><tr><th style="width:18%">경우</th><th class="num">v1.1 처리</th><th class="num">v1.1 다음 프레임까지</th><th class="num">v2 처리</th><th class="num">v2 처리 + 그리기</th></tr></thead>
+<tbody><tr><td>메모 1개</td><td class='num'>1.20 / 1.90</td><td class='num'>3.50 / 7.30</td><td class='num'>1.05 / 2.75</td><td class='num'>1.42 / 2.98</td></tr><tr><td>메모 10개</td><td class='num'>1.20 / 1.90</td><td class='num'>3.50 / 5.70</td><td class='num'>1.03 / 2.63</td><td class='num'>1.40 / 2.88</td></tr><tr><td>메모 50개</td><td class='num'>1.20 / 1.80</td><td class='num'>3.90 / 6.30</td><td class='num'>1.04 / 2.69</td><td class='num'>1.41 / 2.99</td></tr><tr><td>사진 10장 메모 1개</td><td class='num'>1.30 / 2.00</td><td class='num'>3.50 / 7.20</td><td class='num'>1.07 / 2.48</td><td class='num'>1.43 / 2.77</td></tr></tbody></table>
+<p class="small">v1.1 "처리" = 글자를 넣는 호출(편집 + input 이벤트 → v1.1의 저장 호출) 시간, "다음 프레임까지" = 그 뒤 첫 애니메이션 프레임이 끝날 때까지(스타일·배치·그리기 포함, 다음 프레임을 기다리는 시간 포함). v2 "처리" = WM_CHAR → RichEdit → 변경 알림 → 메모 처리, "처리 + 그리기" = 이어서 본문을 바로 그린 시간까지. 두 경우 모두 화면 합성(DWM)이 다음 화면 주기에 보여 주는 시간은 같은 조건이라 빠져 있다. 정의가 완전히 같지 않으므로 순위보다 크기 정도로 읽는다.</p>
+
+<h2 id="s5"><span class="no">5.</span>v1.1의 프로세스 구성</h2>
+<table><caption>표 4. v1.1, 메모 1개 — 프로세스별 (1회차, 안정 후) <span class="M">측정</span></caption>
+<thead><tr><th style="width:30%">프로세스</th><th class="num">개인 MB</th><th class="num">작업 집합 MB</th><th class="num">핸들</th><th class="num">스레드</th><th class="num">GDI</th><th class="num">USER</th></tr></thead>
+<tbody><tr><td>gaeunmemo.exe</td><td class='num'>5.0</td><td class='num'>27.1</td><td class='num'>343</td><td class='num'>25</td><td class='num'>19</td><td class='num'>30</td></tr><tr><td>msedgewebview2.exe</td><td class='num'>36.7</td><td class='num'>125.4</td><td class='num'>1323</td><td class='num'>53</td><td class='num'>21</td><td class='num'>40</td></tr><tr><td>msedgewebview2.exe</td><td class='num'>2.6</td><td class='num'>13.1</td><td class='num'>153</td><td class='num'>11</td><td class='num'>0</td><td class='num'>3</td></tr><tr><td>msedgewebview2.exe</td><td class='num'>13.4</td><td class='num'>41.0</td><td class='num'>407</td><td class='num'>15</td><td class='num'>5</td><td class='num'>7</td></tr><tr><td>msedgewebview2.exe</td><td class='num'>10.6</td><td class='num'>38.8</td><td class='num'>338</td><td class='num'>24</td><td class='num'>0</td><td class='num'>6</td></tr><tr><td>msedgewebview2.exe</td><td class='num'>7.6</td><td class='num'>23.0</td><td class='num'>194</td><td class='num'>11</td><td class='num'>0</td><td class='num'>0</td></tr><tr><td>msedgewebview2.exe</td><td class='num'>26.7</td><td class='num'>67.1</td><td class='num'>274</td><td class='num'>18</td><td class='num'>0</td><td class='num'>0</td></tr></tbody></table>
+<p class="small">v1.1의 메모 창은 WebView2(Chromium)로 그린다: 앱 프로세스 1 + 브라우저·GPU(소프트웨어)·네트워크·저장소 유틸리티·크래시 수집·렌더러 6. 렌더러는 v1.1 설정(<code>--renderer-process-limit=1</code>)으로 하나를 공유한다. v2는 앱 프로세스 하나가 GDI와 RichEdit으로 직접 그린다.</p>
+
+<table><caption>표 5. 설치·배포 크기 <span class="M">측정</span></caption>
+<thead><tr><th style="width:40%">항목</th><th class="num">v1.1</th><th class="num">v2</th></tr></thead><tbody>
+<tr><td>실행 파일</td><td class="num">2,925,568 B</td><td class="num">2,287,616 B</td></tr>
+<tr><td>설치 파일 (NSIS)</td><td class="num">1,096,914 B</td><td class="num">1,095,151 B</td></tr>
+<tr><td>설치 폴더</td><td class="num">2.87 MB</td><td class="num">2.22 MB</td></tr>
+<tr><td>필요한 런타임</td><td>WebView2 (Windows 공용, 이 PC 878.64 MB). C 런타임은 Windows 기본 UCRT</td><td>없음 (C 런타임을 exe에 포함)</td></tr>
+<tr><td>앱이 만드는 브라우저 캐시</td><td class="num">9.86 MB</td><td class="num">없음</td></tr>
+<tr><td>데이터 폴더 (지금 사용 중)</td><td class="num">1.7 MB</td><td class="num">6.04 MB (매일 백업 7개 포함)</td></tr>
+</tbody></table>
+
+<h2 id="s6"><span class="no">6.</span>실사용 상태 (참고)</h2>
+<table><caption>표 6. 지금 켜져 있는 두 설치본을 읽기만 해서 잰 값 (120 s × 3, 중앙값) <span class="M">측정</span></caption>
+<thead><tr><th>앱</th><th class="num">프로세스</th><th class="num">개인 MB</th><th class="num">작업 집합 MB</th><th class="num">핸들</th><th class="num">스레드</th><th class="num">GDI / USER</th><th class="num">유휴 CPU %</th></tr></thead>
+<tbody><tr><td>v1.1</td><td class='num'>1</td><td class='num'>8.6</td><td class='num'>31.9</td><td class='num'>318</td><td class='num'>19</td><td class='num'>20 / 22</td><td class='num'>0.000</td></tr><tr><td>v2</td><td class='num'>1</td><td class='num'>3.9</td><td class='num'>29.2</td><td class='num'>258</td><td class='num'>3</td><td class='num'>129 / 38</td><td class='num'>0.000</td></tr></tbody></table>
+<p class="small">두 앱의 상태가 다르다: 이때 v1.1은 열린 메모가 없어 WebView2가 떠 있지 않았고(트레이만 — 그래도 8.6 MB), v2는 메모 창이 열려 있었다. 같은 조건의 비교는 2–5장. 유휴 CPU는 이 측정에서만 일반 CPU 시간(15.6 ms 단위)으로 잼.</p>
+
+<h2 id="s7"><span class="no">7.</span>반복성 (1차 측정과 비교)</h2>
+<table><caption>표 7. 같은 시나리오를 먼저 한 번 더 잰 1차 결과 → 최종 (중앙값) <span class="M">측정</span></caption>
+<thead><tr><th style="width:22%">경우</th><th style="width:8%">앱</th><th class="num">개인 MB</th><th class="num">시작 ms</th><th class="num">타이핑 CPU %</th></tr></thead>
+<tbody><tr><td>트레이만</td><td>v1.1</td><td class='num'>100.9 → 1.8</td><td class='num'>— → —</td><td class='num'>— → —</td></tr><tr><td>트레이만</td><td>v2</td><td class='num'>2.0 → 2.0</td><td class='num'>— → —</td><td class='num'>— → —</td></tr><tr><td>메모 1개</td><td>v1.1</td><td class='num'>101.5 → 102.0</td><td class='num'>831 → 840</td><td class='num'>31.09 → 29.57</td></tr><tr><td>메모 1개</td><td>v2</td><td class='num'>2.9 → 2.9</td><td class='num'>80 → 77</td><td class='num'>3.25 → 3.15</td></tr><tr><td>메모 10개</td><td>v1.1</td><td class='num'>174.8 → 175.2</td><td class='num'>2,468 → 2,476</td><td class='num'>27.10 → 27.32</td></tr><tr><td>메모 10개</td><td>v2</td><td class='num'>3.1 → 3.1</td><td class='num'>185 → 308</td><td class='num'>3.25 → 3.11</td></tr><tr><td>메모 50개</td><td>v1.1</td><td class='num'>466.7 → 467.8</td><td class='num'>15,681 → 15,542</td><td class='num'>31.92 → 32.34</td></tr><tr><td>메모 50개</td><td>v2</td><td class='num'>3.5 → 3.6</td><td class='num'>711 → 682</td><td class='num'>3.32 → 3.14</td></tr><tr><td>사진 10장 메모 1개</td><td>v1.1</td><td class='num'>113.5 → 112.5</td><td class='num'>808 → 875</td><td class='num'>30.61 → 27.11</td></tr><tr><td>사진 10장 메모 1개</td><td>v2</td><td class='num'>4.3 → 4.3</td><td class='num'>198 → 120</td><td class='num'>3.40 → 3.25</td></tr></tbody></table>
+<p class="small">1차 측정은 측정 장치를 고치기 전이다: v1.1 타이핑 신호를 0.25 s마다 IPC로 물어 유휴 CPU에 장치 몫이 섞였고(트레이만 0.23 %, 이벤트 대기로 바꾼 뒤 0.00 %), 트레이만 경우 v1.1을 손으로 실행해 목록 창이 열렸다(그래서 1차의 v1.1 트레이만 값은 목록 창 값). 메모리·시작 시간은 두 측정이 같은 범위다.</p>
+
+<h2 id="s8"><span class="no">8.</span>한계</h2>
+<ul>
+<li>v1.1 숫자는 측정용 빌드의 값이다. 그리기·저장 코드는 그대로지만, 화면 밖 창을 보이는 창처럼 그리게 한 설정 때문에 <b>메모가 보이는 상태</b>의 값이다. 메모 창이 다른 창에 완전히 가려진 시간에는 Chromium이 그리기를 멈춰 유휴 CPU가 더 낮을 수 있다.</li>
+<li>시작 시간의 끝점이 두 앱에서 같은 뜻은 아니다(v1.1 페이지 내용 준비 / v2 창·본문 준비). v2의 화면 밖 시험 창은 첫 WM_PAINT를 받지 않아 첫 그리기(≈1 ms)가 빠져 있고, v1.1의 첫 프레임은 내용 준비 뒤 수 ms 안이었다(표 2).</li>
+<li>입력은 키보드 장치·한글 IME를 거치지 않았다. 사진은 저장된 메모를 다시 여는 경우만 쟀다(붙여넣기 정지는 기술 보고서 13.11절).</li>
+<li>이 PC는 같은 빌드도 약 2.3배 느린 상태가 있다(13.2절). 번갈아 재서 두 앱이 같은 상태를 나눠 갖게 했다.</li>
+</ul>
+<p class="small">원자료: <code>gaeunmemo2/bench/results/compare_v11_v2.jsonl</code>(최종), <code>compare_v11_v2_round1.jsonl</code>(1차), <code>compare_live.json</code>(실사용), <code>compare_static.json</code>(크기). 측정 스크립트: <code>bench/compare/compare.py</code>, <code>live.ps1</code>, <code>report.py</code>. v1.1 측정용 패치: <code>bench/compare/v11bench/</code>.</p>
+</body></html>

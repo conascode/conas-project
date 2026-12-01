@@ -320,7 +320,12 @@ pub unsafe fn fix_spacing(h: HWND, a: i32, b: i32) {
     let Some(d) = tdoc(h) else { return };
     let text = story_text(&d);
     let n = text.len();
-    let (mut s, mut e) = (a.clamp(0, n as i32) as usize, b.clamp(0, n as i32) as usize);
+    // never past the story's final paragraph mark: an "empty paragraph" after it would take
+    // the caret position RichEdit clamps back into the last paragraph, and set exact spacing
+    // over a picture there (a picture at the end of a note came up squashed to one text line
+    // after reopening — user report 2026-12-01)
+    let last = n.saturating_sub(1);
+    let (mut s, mut e) = (a.clamp(0, last as i32) as usize, b.clamp(0, last as i32) as usize);
     while s > 0 && text[s - 1] != CR {
         s -= 1;
     }
@@ -387,6 +392,39 @@ pub fn load(h: HWND, doc: &Doc) {
         select(h, 0, 0);
         SendMessageW(h, EM_SETEVENTMASK, 0, mask);
     }
+}
+
+/// The caret after the last character, the view left where it is (a note opens at its top).
+/// User report 2026-12-01: with the caret at the start, clicking a just-opened note and
+/// pressing Enter pushed all of its text down.
+pub fn caret_to_end(h: HWND) {
+    let Some(d) = tdoc(h) else { return };
+    // the story ends with a paragraph mark that is not part of the note
+    let end = (story_len(&d) - 1).max(0);
+    unsafe {
+        let mut p = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+        SendMessageW(h, 0x04DD /* EM_GETSCROLLPOS */, 0, &mut p as *mut _ as isize);
+        select(h, end, end);
+        SendMessageW(h, 0x04DE /* EM_SETSCROLLPOS */, 0, &p as *const _ as isize);
+    }
+}
+
+/// True when client point (`x`, `y`) of the body lies below the last line of the text: a
+/// click there puts the caret after the text (user report 2026-12-01: clicking the empty
+/// space under a short note put the caret at the start of its last line, and Enter then
+/// pushed that text down). False when the text's end is not in view.
+pub fn below_text(h: HWND, _x: i32, y: i32) -> bool {
+    let Some(d) = tdoc(h) else { return false };
+    let end = (story_len(&d) - 1).max(0);
+    let (mut px, mut py) = (0i32, 0i32);
+    // tomStart | TA_BOTTOM | tomClientCoord: the bottom of the last line, in client px
+    let ok = unsafe { d.Range2(end, end).and_then(|r| r.GetPoint(tomConstants(32 | 8 | 256), &mut px, &mut py)) }.is_ok();
+    ok && y > py
+}
+
+/// Test helper: the selection as (start, end).
+pub fn selection(h: HWND) -> (i32, i32) {
+    get_sel(h)
 }
 
 /// Inserts `doc` over the selection as one undo step; the caret ends after it.
@@ -547,7 +585,7 @@ pub fn extract(h: HWND, from: i32, to: i32) -> Doc {
             OBJ => {
                 flush(&mut run, run_bits, para.lines.last_mut().unwrap());
                 let n = name_at(cp);
-                if rich::is_image_name(&n) {
+                if rich::is_pic_key(&n) {
                     para.lines.last_mut().unwrap().push(Item::Img(n));
                 }
             }
@@ -621,12 +659,118 @@ fn body_pictures(doc: &ITextDocument2) -> Vec<(i32, String)> {
     for (k, &u) in text.iter().enumerate() {
         if u == OBJ {
             let n = unsafe { doc.Range2(k as i32, k as i32 + 1).and_then(|r| r.GetText2(tomTextize.0)).map(|b| b.to_string()).unwrap_or_default() };
-            if rich::is_image_name(&n) {
+            if rich::is_pic_key(&n) {
                 out.push((k as i32, n));
             }
         }
     }
     out
+}
+
+/// CSS size of the selected picture as RichEdit shows it now: from its RTF
+/// (`\picwgoal`/`\pichgoal` in twips × `\picscalex`/`\picscaley` %). Caret positions
+/// cannot tell once the picture is wider than the line.
+fn selected_picture_css(h: HWND) -> Option<(f64, f64)> {
+    let rtf = selection_rtf(h);
+    let s = String::from_utf8_lossy(&rtf);
+    let at = s.find("\\pict")?;
+    let group = &s[at..];
+    let word = |w: &str| -> Option<f64> {
+        let mut from = 0;
+        while let Some(k) = group[from..].find(w) {
+            let i = from + k + w.len();
+            let digits: String = group[i..].chars().take_while(|c| c.is_ascii_digit() || *c == '-').collect();
+            // \picw must not match \picwgoal
+            if !digits.is_empty() {
+                return digits.parse().ok();
+            }
+            from = i;
+        }
+        None
+    };
+    let (gw, gh) = (word("\\picwgoal")?, word("\\pichgoal")?);
+    let sx = word("\\picscalex").unwrap_or(100.0);
+    let sy = word("\\picscaley").unwrap_or(100.0);
+    let (w, hh) = (gw * sx / 100.0 / 15.0, gh * sy / 100.0 / 15.0);
+    (w > 0.0 && hh > 0.0).then_some((w, hh))
+}
+
+/// The user dragged a corner handle of the selected picture (RichEdit resizes it in place):
+/// that width becomes the picture's own — kept in its key, saved as `<img width>`, used again
+/// when the note opens or its width changes (user report 2026-12-01: the size was lost on
+/// reopening). Returns true when a picture took a new width (the note then saves).
+pub fn adopt_resized(h: HWND) -> bool {
+    let (a, b) = get_sel(h);
+    if b != a + 1 {
+        return false; // a resize leaves the picture selected
+    }
+    let Some(d) = tdoc(h) else { return false };
+    let key = unsafe { d.Range2(a, b).and_then(|r| r.GetText2(tomTextize.0)).map(|s| s.to_string()).unwrap_or_default() };
+    if !rich::is_pic_key(&key) {
+        return false;
+    }
+    let note = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetParent(h) };
+    let Some(css) = images::shown_css(note, &key) else { return false };
+    let Some((shown_w, shown_h)) = selected_picture_css(h) else { return false };
+    let dpi = unsafe { GetDpiForWindow(h).max(96) };
+    let width_moved = (shown_w - css.0).abs() >= 1.5;
+    if !width_moved && (shown_h - css.1).abs() < 1.5 {
+        return false; // a click, not a resize
+    }
+    // RichEdit's side handles stretch one direction only (a wide, flat picture — user report
+    // 2026-12-01): the width is the user's, the height always follows the picture's shape
+    let user_w = width_moved.then(|| shown_w.round().clamp(8.0, 20000.0));
+    let new_key = match user_w {
+        Some(w) => rich::pic_key(rich::split_pic_key(&key).0, Some(w as u32)),
+        None => key.clone(),
+    };
+    let width = text_css_width(h);
+    unsafe {
+        let frozen = freeze(h);
+        let mask = SendMessageW(h, EM_SETEVENTMASK, 0, 0);
+        // the user's own resize stays the undo step; the new key goes in beside it
+        let _ = d.Undo(tomSuspend.0);
+        let ok = images::adopt_size(note, &d, a, &key, &new_key, user_w, width, dpi);
+        let _ = d.Undo(tomResume.0);
+        select(h, a, b);
+        SendMessageW(h, EM_SETEVENTMASK, 0, mask);
+        if let Some(f) = frozen {
+            unfreeze(&f);
+        }
+        ok
+    }
+}
+
+/// Test helper: the picture at `cp` stretched to `css_w` CSS px (same key, aspect kept) —
+/// what RichEdit does while a corner handle is dragged.
+pub fn test_resize_picture(h: HWND, cp: i32, css_w: f64, css_h: Option<f64>) -> bool {
+    let Some(d) = tdoc(h) else { return false };
+    let key = unsafe { d.Range2(cp, cp + 1).and_then(|r| r.GetText2(tomTextize.0)).map(|s| s.to_string()).unwrap_or_default() };
+    let note = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetParent(h) };
+    images::test_stretch(note, &d, cp, &key, css_w, css_h)
+}
+
+/// Test helper: (line spacing rule, spacing in twips) of the paragraph at `cp`.
+pub fn test_line_rule(h: HWND, cp: i32) -> (u8, i32) {
+    unsafe {
+        let (sa, sb) = get_sel(h);
+        select(h, cp, cp);
+        let mut cur = paraformat();
+        SendMessageW(h, EM_GETPARAFORMAT, 0, &mut cur as *mut _ as isize);
+        select(h, sa, sb);
+        (cur.bLineSpacingRule, cur.dyLineSpacing)
+    }
+}
+
+/// Test helper: positions of the body's pictures.
+pub fn test_picture_positions(h: HWND) -> Vec<i32> {
+    tdoc(h).map(|d| body_pictures(&d).into_iter().map(|(cp, _)| cp).collect()).unwrap_or_default()
+}
+
+/// Test helper: CSS size of the picture at `cp` as shown (selects it).
+pub fn test_picture_css(h: HWND, cp: i32) -> Option<(f64, f64)> {
+    unsafe { select(h, cp, cp + 1) };
+    selected_picture_css(h)
 }
 
 /// The note's text width settled after a change (resize, 전체화면): pictures not shown sharp
@@ -770,6 +914,13 @@ pub fn save(h: HWND) -> Doc {
         SAVE_TRACE.with(|t| t.borrow_mut().push([t1, 0.0, kb as f64 / 1024.0]));
     }
     d
+}
+
+/// The whole body read through TOM, for a save while an IME composition is open: EM_STREAMOUT
+/// ends the composition (the Korean IME then commits each jamo on its own: "ㅇㅏㄴ" for "안",
+/// P7 user report); TOM reads leave it open. Stores what `save` stores (P2 check).
+pub fn save_tom(h: HWND) -> Doc {
+    extract(h, 0, i32::MAX)
 }
 
 /// `save` the old way, the pictures' data streamed and read (tests compare the two).

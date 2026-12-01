@@ -102,7 +102,7 @@ impl Out {
     }
     fn image(&mut self, name: &str) {
         self.flush();
-        if rich::is_image_name(name) {
+        if rich::is_pic_key(name) {
             self.line().push(Item::Img(name.to_string()));
         }
     }

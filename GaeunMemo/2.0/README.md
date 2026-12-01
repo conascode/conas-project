@@ -27,9 +27,22 @@ otes.json`,
   user decision 2026-11-17). `--reimport-v1` adds notes made in v1.1 since;
   `--mode export-v1 --out FILE` writes the v2 store as a v1.1 `notes.json` (rollback).
 
+## Install (P7, side by side with v1.1)
+
+`dist\installer\GaeunMemo2-<version>-setup.exe` installs for this user only (no
+administrator rights) into `%LOCALAPPDATA%\GaeunMemo2`, with a Start menu entry and an
+entry in Windows' app list. v1.1 is not touched. A running GaeunMemo 2 is asked to end
+first (it saves, as tray 종료). Notes stay in `%APPDATA%\gaeunmemo2-dev`; the app points its
+autostart value `GaeunMemo2-dev` at the installed exe on its first start. Uninstalling keeps
+the notes and removes the autostart value only if it starts the installed copy.
+
+Build: `cargo build --offline --release --target-dir target\auto`, then
+`python -I installer\build.py` (NSIS 3 from Tauri's cache; prints the sizes against §18).
+The C runtime is linked in (`.cargo\config.toml`), so no Visual C++ redistributable is needed.
+
 ## Try it
 
-Run `dist\p5\gaeunmemo2.exe` (or `target\release\gaeunmemo2.exe` after a build) with no
+Run `dist\p6\gaeunmemo2.exe` (or `target\release\gaeunmemo2.exe` after a build) with no
 arguments. The first start opens one empty note; what you write, colours, sizes, places,
 전체화면 and pictures are there again after closing and restarting. `--data DIR` uses
 another folder. Things to try:
