@@ -728,9 +728,14 @@ fn placeholder_check(t: &mut T) {
     let text_w = (br.right - br.left) - (30.0 * dpi / 96.0) as i32;
     let (w, _, first) = crate::visual::grab(h);
     let top_before = ink(&first, w, 0, text_w, 0, line + 4);
+    // the screen in the middle of each Enter (at the change notification, before any redraw)
+    MID_GRABS.with(|m| m.borrow_mut().clear());
+    crate::body::MID_EDIT_HOOK.with(|c| c.set(Some(mid_grab)));
     for _ in 0..3 {
         key(VK_RETURN as u32, 0x0D);
     }
+    crate::body::MID_EDIT_HOOK.with(|c| c.set(None));
+    let mid_below: Vec<i32> = MID_GRABS.with(|m| m.borrow().iter().map(|(w, img)| ink(img, *w, 0, text_w, line + 6, 5 * line)).collect());
     let (w, _, after) = crate::visual::grab(h);
     let top_after = ink(&after, w, 0, text_w, 0, line + 4);
     let below = ink(&after, w, 0, text_w, line + 6, 5 * line);
@@ -740,10 +745,21 @@ fn placeholder_check(t: &mut T) {
     let top_typed = ink(&typed, w, 0, text_w, 0, line + 4);
     t.check(
         name,
-        top_before > 0 && top_after > 0 && below == 0 && top_typed == 0,
-        format!("first line ink {top_before} → {top_after} after 3 Enters, below it {below}; after typing, first line {top_typed}"),
+        top_before > 0 && top_after > 0 && below == 0 && top_typed == 0 && mid_below.len() == 3 && mid_below.iter().all(|&n| n == 0),
+        format!("first line ink {top_before} → {top_after} after 3 Enters, below it {below} (in the middle of each Enter: {mid_below:?}); after typing, first line {top_typed}"),
     );
     unsafe { SetWindowPos(h, std::ptr::null_mut(), -15000, -15000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
     app::close_note(id);
     pump();
+}
+
+thread_local! {
+    static MID_GRABS: std::cell::RefCell<Vec<(i32, Vec<u32>)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// MID_EDIT_HOOK for `placeholder_check`: the note's screen pixels right now.
+fn mid_grab(body: HWND) {
+    let note = unsafe { GetParent(body) };
+    let (w, _, img) = crate::visual::grab(note);
+    MID_GRABS.with(|m| m.borrow_mut().push((w, img)));
 }

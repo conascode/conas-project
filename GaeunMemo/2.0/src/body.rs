@@ -258,6 +258,9 @@ pub fn sync_placeholder(h: HWND) {
     if h.is_null() || !is_rich(h) {
         return;
     }
+    if let Some(f) = MID_EDIT_HOOK.with(|c| c.get()) {
+        f(h);
+    }
     let blank = is_empty(h);
     let was = prop(h, PROP_BLANK) != 0;
     set_prop(h, PROP_BLANK, blank as isize);
@@ -777,6 +780,8 @@ fn blocked_shortcut(vk: usize) -> bool {
 }
 
 thread_local! {
+    /// test only: called at a body change notification, inside the edit, before any redraw
+    pub static MID_EDIT_HOOK: std::cell::Cell<Option<fn(HWND)>> = const { std::cell::Cell::new(None) };
     /// the last button-down was in the empty space under the text (see WM_LBUTTONUP)
     static CLICK_BELOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -860,6 +865,19 @@ unsafe extern "system" fn body_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _
             }
             let r = DefSubclassProc(h, msg, wp, lp);
             changed(h);
+            return r;
+        }
+        // an edit of an empty body (Enter, a character, paste, undo...): RichEdit must not draw
+        // meanwhile — it moves the pixels of the lines it shifts, the "메모" placeholder's with
+        // them, and that frame reached the screen before the body was drawn again (user report
+        // 2026-12-01). Drawn once, finished, after the edit.
+        WM_KEYDOWN | WM_CHAR | WM_PASTE | WM_CUT | WM_CLEAR | WM_UNDO | WM_IME_COMPOSITION | WM_IME_CHAR | 0x00C2 /* EM_REPLACESEL */ | 0x0454 /* EM_REDO */
+            if is_rich(h) && !locked && is_empty(h) =>
+        {
+            SendMessageW(h, WM_SETREDRAW, 0, 0);
+            let r = DefSubclassProc(h, msg, wp, lp);
+            SendMessageW(h, WM_SETREDRAW, 1, 0);
+            RedrawWindow(h, std::ptr::null(), std::ptr::null_mut(), RDW_INVALIDATE | RDW_UPDATENOW);
             return r;
         }
         WM_SIZE => {
