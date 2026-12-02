@@ -1,6 +1,6 @@
 [package]
 name = "gaeunmemo2"
-version = "2.0.0-p7.10"
+version = "2.0.0-p7.11"
 edition = "2021"
 publish = false
 description = "GaeunMemo 2.0 ??Win32 native rewrite (P0 skeleton + measurement prototypes)"

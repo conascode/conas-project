@@ -270,6 +270,21 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
     }
 }
 
+/// Test helper: (question width, room for it) in px of the card over `owner`, measured
+/// with the card's own font — the question must not be cut (user report 2026-12-02).
+pub fn question_fit(owner: HWND) -> Option<(i32, i32)> {
+    unsafe {
+        let h = FindWindowExW(owner, std::ptr::null_mut(), wide(CLASS).as_ptr(), std::ptr::null());
+        let s = st(h)?;
+        let dpi = GetDpiForWindow(h);
+        let dc = GetDC(h);
+        let l = lay(h, dc);
+        let w = gfx::text_w(dc, &ws(s.question), gfx::font(FontSpec::px(130), dpi));
+        ReleaseDC(h, dc);
+        Some((w, l.text.right - l.text.left))
+    }
+}
+
 /// True while a confirm card covers `owner` (shortcuts are ignored then, like v1.1).
 pub fn is_showing(owner: HWND) -> bool {
     unsafe { !FindWindowExW(owner, std::ptr::null_mut(), wide(CLASS).as_ptr(), std::ptr::null()).is_null() }

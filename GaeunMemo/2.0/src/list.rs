@@ -876,7 +876,7 @@ fn ask_purge(list: HWND, id: u64) {
             return;
         }
         s.ask = Some(Ask::Purge(id));
-        confirm::show_with(list, id, "영구 삭제할까요? 되돌릴 수 없어요.", "삭제");
+        confirm::show_with(list, id, "영구 삭제할까요?", "삭제");
     }
 }
 

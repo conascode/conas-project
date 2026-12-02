@@ -837,7 +837,14 @@ fn trash_check(t: &mut T) {
         }
     };
     let card = || unsafe { FindWindowExW(lh, std::ptr::null_mut(), crate::win::wide("GM_Confirm").as_ptr(), std::ptr::null()) };
+    // the narrowest list: the questions must still fit their cards
+    let mut lr = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    unsafe { GetWindowRect(lh, &mut lr) };
+    let ldpi = unsafe { GetDpiForWindow(lh) };
+    unsafe { SetWindowPos(lh, std::ptr::null_mut(), 0, 0, crate::win::px(g::LIST_MIN_W, ldpi), lr.bottom - lr.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) };
+    pump();
     purge_click();
+    let purge_fit = confirm::question_fit(lh);
     let asked = confirm::is_showing(lh);
     unsafe { SendMessageW(card(), WM_KEYDOWN, VK_ESCAPE as usize, 0) };
     pump();
@@ -855,6 +862,7 @@ fn trash_check(t: &mut T) {
     app::delete_note(c_id);
     app::delete_note(d_id);
     click_tool(list::Tool::Empty);
+    let empty_fit = confirm::question_fit(lh);
     let asked = confirm::is_showing(lh);
     unsafe {
         SendMessageW(card(), WM_KEYDOWN, VK_TAB as usize, 0);
@@ -862,6 +870,13 @@ fn trash_check(t: &mut T) {
     }
     pump();
     let (_, left) = list::rows_for_test();
+    t.check(
+        "영구 삭제 / 비우기 questions fit their cards at the narrowest list (not cut)",
+        purge_fit.is_some_and(|(w, room)| w <= room) && empty_fit.is_some_and(|(w, room)| w <= room),
+        format!("영구 삭제 {purge_fit:?}, 비우기 {empty_fit:?} (text px, room px)"),
+    );
+    unsafe { SetWindowPos(lh, std::ptr::null_mut(), 0, 0, lr.right - lr.left, lr.bottom - lr.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) };
+    pump();
     t.check("비우기 asks, then the trash is empty", asked && !app::in_trash(c_id) && !app::in_trash(d_id) && left.is_empty() && app::with(|a| a.trash.is_empty()), format!("asked {asked}, {} rows left", left.len()));
     // 30 days: a note deleted 31 days ago goes when the trash is shown
     let e_id = app::add("오래된 메모", "다섯째", Some(4), 0);
