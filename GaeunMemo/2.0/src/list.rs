@@ -86,6 +86,25 @@ pub struct Item {
     pub open: bool,
     pub locked: bool,
     pub updated_at: u64,
+    /// in the trash: when it was deleted (ms); 0 in the list
+    pub deleted_at: u64,
+}
+
+/// What the confirm card over the list is asking about.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Ask {
+    Purge(u64),
+    Empty,
+}
+
+/// The tools of the list's top bar.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tool {
+    Trash,
+    New,
+    Close,
+    Back,
+    Empty,
 }
 
 struct State {
@@ -95,9 +114,14 @@ struct State {
     hot: Option<usize>,
     down: Option<usize>,
     ctx: Option<u64>,
+    /// showing the trash instead of the notes (user request 2026-12-02)
+    trash: bool,
+    ask: Option<Ask>,
 }
 
 struct Rows {
+    /// the trash's rows (복원 / 영구 삭제 on the hovered row)
+    trash: bool,
     items: Vec<Item>,
     scroll: i32,
     hot: Option<usize>,
@@ -200,10 +224,20 @@ fn matches(cache: &mut HashMap<u64, (u64, String)>, n: &app::Note, q: &str) -> b
 
 /// Newest edit first; ties keep "newest created first"; filtered by the search box.
 pub fn items(query: &str) -> (Vec<Item>, usize) {
+    items_in(query, false)
+}
+
+/// The list's rows, or the trash's (newest deletion first).
+pub fn items_in(query: &str, trash: bool) -> (Vec<Item>, usize) {
     let q = query.trim().to_lowercase();
     app::with(|a| {
-        let mut v: Vec<&app::Note> = a.notes.iter().collect();
-        v.sort_by(|x, y| y.updated_at.cmp(&x.updated_at).then(y.seq.cmp(&x.seq)));
+        let deleted: HashMap<u64, u64> = if trash { a.trash.iter().map(|(n, at)| (n.id, *at)).collect() } else { HashMap::new() };
+        let mut v: Vec<&app::Note> = if trash { a.trash.iter().map(|(n, _)| n).collect() } else { a.notes.iter().collect() };
+        if trash {
+            v.sort_by(|x, y| deleted[&y.id].cmp(&deleted[&x.id]).then(y.seq.cmp(&x.seq)));
+        } else {
+            v.sort_by(|x, y| y.updated_at.cmp(&x.updated_at).then(y.seq.cmp(&x.seq)));
+        }
         let total = v.len();
         let items = LOWER.with(|c| {
             let mut cache = c.borrow_mut();
@@ -222,6 +256,7 @@ pub fn items(query: &str) -> (Vec<Item>, usize) {
                 open: n.open,
                 locked: n.locked,
                 updated_at: n.updated_at,
+                deleted_at: deleted.get(&n.id).copied().unwrap_or(0),
             })
             .collect()
         });
@@ -270,7 +305,7 @@ pub fn open(focus: bool) {
         }
         // test / measurement modes: created off-screen, so nothing ever flashes on the user's desktop
         let (x, y) = if crate::cfg().onscreen { (x, y) } else { (-15000, -15000) };
-        let s = Box::new(State { search: std::ptr::null_mut(), rows: std::ptr::null_mut(), vbar: std::ptr::null_mut(), hot: None, down: None, ctx: None });
+        let s = Box::new(State { search: std::ptr::null_mut(), rows: std::ptr::null_mut(), vbar: std::ptr::null_mut(), hot: None, down: None, ctx: None, trash: false, ask: None });
         // a taskbar button of its own (user decision 2026-11-16 — v1.1 kept the list off the
         // taskbar); WS_MINIMIZEBOX so its button minimises and restores it like a note's
         let ex = if crate::cfg().taskbar { WS_EX_APPWINDOW } else { WS_EX_TOOLWINDOW };
@@ -320,6 +355,64 @@ pub fn refresh() {
     }
 }
 
+/// Shows the trash (true) or the notes (false) in the list window; notes deleted more than 30
+/// days ago go first.
+pub fn set_trash(on: bool) {
+    let h = hwnd();
+    unsafe {
+        let Some(s) = st(h) else { return };
+        if on {
+            app::purge_expired();
+        }
+        s.trash = on;
+        s.hot = None;
+        s.down = None;
+        s.ctx = None;
+        if let Some(r) = rs(s.rows) {
+            r.trash = on;
+            r.focus = None;
+            r.scroll = 0;
+        }
+        SetWindowTextW(s.search, wide("").as_ptr());
+        rebuild(s.rows, s.search);
+        relayout(h);
+        RedrawWindow(h, std::ptr::null(), std::ptr::null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN);
+    }
+}
+
+pub fn is_trash() -> bool {
+    unsafe { st(hwnd()).is_some_and(|s| s.trash) }
+}
+
+/// Test hook: the top bar's tools and where they are (list client px).
+pub fn tools_for_test() -> Vec<(Tool, RECT)> {
+    let h = hwnd();
+    if h.is_null() {
+        return Vec::new();
+    }
+    lay(h).tools
+}
+
+/// Test hook: the rows window and its items.
+pub fn rows_for_test() -> (HWND, Vec<Item>) {
+    unsafe { st(hwnd()).map(|s| (s.rows, rs(s.rows).map(|r| r.items.clone()).unwrap_or_default())).unwrap_or((std::ptr::null_mut(), Vec::new())) }
+}
+
+/// Test hook: the 복원 / 영구 삭제 buttons of trash row `i` (rows client px).
+pub fn trash_buttons_for_test(i: usize) -> Option<[RECT; 2]> {
+    unsafe {
+        let s = st(hwnd())?;
+        let r = rs(s.rows)?;
+        let dpi = GetDpiForWindow(s.rows);
+        let m = metrics(dpi);
+        let mut rc = rect(0, 0, 0, 0);
+        GetClientRect(s.rows, &mut rc);
+        let top: i32 = r.items.iter().take(i).map(|it| row_h(it, &m)).sum::<i32>() - r.scroll;
+        let it = r.items.get(i)?;
+        Some(row_buttons(&rect(0, top, rc.right, top + row_h(it, &m)), &m, dpi))
+    }
+}
+
 /// Test / screenshot hooks.
 pub fn set_query(q: &str) {
     let h = hwnd();
@@ -358,7 +451,11 @@ pub fn context_at(x: i32, y: i32) -> HWND {
         let it = rs(s.rows).unwrap().items[i].clone();
         s.ctx = Some(it.id);
         InvalidateRect(s.rows, std::ptr::null(), 0);
-        menu::show_list_menu(h, it.locked, p)
+        if s.trash {
+            menu::show_trash_menu(h, p)
+        } else {
+            menu::show_list_menu(h, it.locked, p)
+        }
     }
 }
 
@@ -388,7 +485,7 @@ fn rebuild(rows: HWND, search: HWND) {
     unsafe {
         if let Some(r) = rs(rows) {
             let focused_id = r.focus.and_then(|i| r.items.get(i)).map(|it| it.id);
-            let (items, total) = items(&query(search));
+            let (items, total) = items_in(&query(search), r.trash);
             r.focus = focused_id.and_then(|id| items.iter().position(|it| it.id == id)).or(r.focus.map(|i| i.min(items.len().saturating_sub(1)))).filter(|_| !items.is_empty());
             r.items = items;
             r.total = total;
@@ -404,7 +501,10 @@ fn rebuild(rows: HWND, search: HWND) {
 struct Lay {
     band: i32,
     bar: RECT,
-    tools: [RECT; 2],
+    /// list: 휴지통, +, ×; trash: ← (left), 비우기, ×
+    tools: Vec<(Tool, RECT)>,
+    /// where the heading starts
+    head_x: i32,
     search_box: RECT,
     rows: RECT,
 }
@@ -418,13 +518,41 @@ fn lay(h: HWND) -> Lay {
     let t = px(g::TOOL, dpi);
     let ty = bar.top + (bar.bottom - bar.top - t) / 2;
     let right = rc.right - px(6.0, dpi);
+    let gap = px(1.0, dpi);
     let close = rect(right - t, ty, right, ty + t);
-    let new = rect(close.left - px(1.0, dpi) - t, ty, close.left - px(1.0, dpi), ty + t);
+    let trash = unsafe { st(h) }.is_some_and(|s| s.trash);
+    let mut tools = Vec::new();
+    let mut head_x = px(14.0, dpi);
+    if trash {
+        let back = rect(px(6.0, dpi), ty, px(6.0, dpi) + t, ty + t);
+        head_x = back.right + px(4.0, dpi);
+        // 비우기: a text tool as wide as its word
+        let w = empty_w(h, dpi);
+        let empty = rect(close.left - gap - w, ty, close.left - gap, ty + t);
+        tools.push((Tool::Back, back));
+        tools.push((Tool::Empty, empty));
+    } else {
+        let new = rect(close.left - gap - t, ty, close.left - gap, ty + t);
+        let bin = rect(new.left - gap - t, ty, new.left - gap, ty + t);
+        tools.push((Tool::Trash, bin));
+        tools.push((Tool::New, new));
+    }
+    tools.push((Tool::Close, close));
     let m = px(10.0, dpi);
     let search_box = rect(m, bar.bottom, rc.right - m, bar.bottom + px(g::SEARCH_H, dpi));
     let one = 1; // the window's black edge is one device pixel; rows sit just inside it
     let rows = rect(one, search_box.bottom + px(6.0, dpi), rc.right - one, rc.bottom - one);
-    Lay { band, bar, tools: [new, close], search_box, rows }
+    Lay { band, bar, tools, head_x, search_box, rows }
+}
+
+/// Width of the 비우기 tool: its word plus 8 px each side.
+fn empty_w(h: HWND, dpi: u32) -> i32 {
+    unsafe {
+        let dc = GetDC(h);
+        let w = gfx::text_w(dc, &ws("비우기"), gfx::font(FontSpec::px(125), dpi));
+        ReleaseDC(h, dc);
+        w + px(16.0, dpi)
+    }
 }
 
 fn relayout(h: HWND) {
@@ -451,7 +579,7 @@ fn paint(h: HWND) {
     let dpi = unsafe { GetDpiForWindow(h) };
     let Some(s) = (unsafe { st(h) }) else { return };
     let p = pal(app::theme());
-    let total = app::with(|a| a.notes.len());
+    let total = app::with(|a| if s.trash { a.trash.len() } else { a.notes.len() });
     gfx::paint_buffered(h, |dc, w, hh| {
         let l = lay(h);
         gfx::fill(dc, &rect(0, 0, w, hh), p.paper);
@@ -462,17 +590,36 @@ fn paint(h: HWND) {
             }
         }
         let fh = gfx::font(FontSpec::bold(140), dpi);
-        let x = px(14.0, dpi);
-        let head = ws("메모");
+        let x = l.head_x;
+        let head = ws(if s.trash { "휴지통" } else { "메모" });
         gfx::text(dc, &head, &rect(x, l.bar.top, w, l.bar.bottom), fh, p.ink, DT_SINGLELINE | DT_VCENTER);
         let hw = gfx::text_w(dc, &head, fh);
         gfx::text(dc, &ws(&total.to_string()), &rect(x + hw + px(6.0, dpi), l.bar.top, w, l.bar.bottom), gfx::font(FontSpec::px(140), dpi), p.muted, DT_SINGLELINE | DT_VCENTER);
-        for (i, r) in l.tools.iter().enumerate() {
-            let hot = s.hot == Some(i);
+        for (i, (tool, r)) in l.tools.iter().enumerate() {
+            // 비우기 does nothing on an empty trash
+            let off = *tool == Tool::Empty && total == 0;
+            let hot = s.hot == Some(i) && !off;
             if hot {
                 gfx::fill(dc, r, if s.down == Some(i) { p.rule } else { p.paper3 });
             }
-            icons::draw_centered(dc, if i == 0 { Icon::New } else { Icon::Close }, r, g::ICON, dpi, if hot { p.ink } else { p.muted }, false);
+            let c = if hot { p.ink } else { p.muted };
+            match tool {
+                Tool::Empty => gfx::text(dc, &ws("비우기"), r, gfx::font(FontSpec::px(125), dpi), if off { mix(p.muted, p.paper, 0.5) } else { c }, DT_SINGLELINE | DT_VCENTER | DT_CENTER),
+                _ => icons::draw_centered(
+                    dc,
+                    match tool {
+                        Tool::Trash => Icon::Trash,
+                        Tool::New => Icon::New,
+                        Tool::Back => Icon::Back,
+                        _ => Icon::Close,
+                    },
+                    r,
+                    g::ICON,
+                    dpi,
+                    c,
+                    false,
+                ),
+            }
         }
         gfx::fill(dc, &l.search_box, p.paper2);
         gfx::frame(dc, &rect(0, 0, w, hh), EDGE);
@@ -510,7 +657,7 @@ fn hit(h: HWND, sx: i32, sy: i32) -> u32 {
     }
     let l = lay(h);
     if p.y < l.bar.bottom {
-        if l.tools.iter().any(|r| p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom) {
+        if l.tools.iter().any(|(_, r)| p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom) {
             return HTCLIENT;
         }
         return HTCAPTION;
@@ -519,7 +666,7 @@ fn hit(h: HWND, sx: i32, sy: i32) -> u32 {
 }
 
 fn tool_at(h: HWND, x: i32, y: i32) -> Option<usize> {
-    lay(h).tools.iter().position(|r| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+    lay(h).tools.iter().position(|(_, r)| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
 }
 
 unsafe extern "system" fn list_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -537,7 +684,7 @@ unsafe extern "system" fn list_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             s.search = CreateWindowExW(0, wide("EDIT").as_ptr(), std::ptr::null(), WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | ES_AUTOHSCROLL as u32, 0, 0, 10, 10, h, std::ptr::null_mut(), hinst, std::ptr::null());
             SendMessageW(s.search, EM_SETMARGINS, 3, 0);
             SetWindowSubclass(s.search, Some(search_proc), 2, 0);
-            let r = Box::new(Rows { items: Vec::new(), scroll: 0, hot: None, focus: None, keyboard: false, total: 0 });
+            let r = Box::new(Rows { trash: false, items: Vec::new(), scroll: 0, hot: None, focus: None, keyboard: false, total: 0 });
             s.rows = CreateWindowExW(0, wide(ROWS).as_ptr(), std::ptr::null(), WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, 10, 10, h, std::ptr::null_mut(), hinst, Box::into_raw(r) as *const _);
             s.vbar = crate::sbar::create(h, crate::sbar::Target::Rows(s.rows));
             relayout(h);
@@ -607,10 +754,22 @@ unsafe extern "system" fn list_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 ReleaseCapture();
                 InvalidateRect(h, std::ptr::null(), 0);
                 if tool_at(h, x_of(lp), y_of(lp)) == Some(t) {
-                    if t == 0 {
-                        app::new_note(None);
-                    } else {
-                        PostMessageW(h, WM_CLOSE, 0, 0);
+                    match lay(h).tools.get(t).map(|(k, _)| *k) {
+                        Some(Tool::New) => {
+                            app::new_note(None);
+                        }
+                        Some(Tool::Close) => {
+                            PostMessageW(h, WM_CLOSE, 0, 0);
+                        }
+                        Some(Tool::Trash) => set_trash(true),
+                        Some(Tool::Back) => set_trash(false),
+                        Some(Tool::Empty) => {
+                            if !app::with(|a| a.trash.is_empty()) && !confirm::is_showing(h) {
+                                s.ask = Some(Ask::Empty);
+                                confirm::show_with(h, 0, "휴지통을 비울까요?", "비우기");
+                            }
+                        }
+                        None => {}
                     }
                 }
             }
@@ -634,10 +793,23 @@ unsafe extern "system" fn list_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             0
         }
         WM_APP_MENU => {
-            if Act::from_code(wp) == Act::ListDelete {
-                if let Some(id) = s.ctx.take() {
-                    note::request_delete(h, id);
+            match Act::from_code(wp) {
+                Act::ListDelete => {
+                    if let Some(id) = s.ctx.take() {
+                        note::request_delete(h, id);
+                    }
                 }
+                Act::ListRestore => {
+                    if let Some(id) = s.ctx.take() {
+                        app::restore_note(id);
+                    }
+                }
+                Act::ListPurge => {
+                    if let Some(id) = s.ctx.take() {
+                        ask_purge(h, id);
+                    }
+                }
+                _ => {}
             }
             0
         }
@@ -650,8 +822,19 @@ unsafe extern "system" fn list_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             0
         }
         WM_APP_CONFIRM => {
+            let ask = s.ask.take();
             if wp == 1 {
-                app::delete_note(lp as u64);
+                match ask {
+                    Some(Ask::Purge(id)) => {
+                        app::purge_note(id);
+                    }
+                    Some(Ask::Empty) => {
+                        app::empty_trash();
+                    }
+                    None => {
+                        app::delete_note(lp as u64);
+                    }
+                }
             }
             SetFocus(s.rows);
             0
@@ -685,6 +868,18 @@ unsafe extern "system" fn list_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
     }
 }
 
+/// 영구 삭제 of a trash row: the card asks first (it cannot be undone).
+fn ask_purge(list: HWND, id: u64) {
+    unsafe {
+        let Some(s) = st(list) else { return };
+        if confirm::is_showing(list) {
+            return;
+        }
+        s.ask = Some(Ask::Purge(id));
+        confirm::show_with(list, id, "영구 삭제할까요? 되돌릴 수 없어요.", "삭제");
+    }
+}
+
 unsafe extern "system" fn search_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _i: usize, _d: usize) -> LRESULT {
     let list = GetParent(h);
     match msg {
@@ -704,7 +899,9 @@ unsafe extern "system" fn search_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM,
             VK_RETURN => {
                 if let Some(s) = st(list) {
                     if let Some(id) = rs(s.rows).and_then(|r| r.items.first().map(|i| i.id)) {
-                        app::open_note(id, None, true);
+                        if !s.trash {
+                            app::open_note(id, None, true);
+                        }
                     }
                 }
                 return 0;
@@ -712,6 +909,8 @@ unsafe extern "system" fn search_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM,
             VK_ESCAPE => {
                 if GetWindowTextLengthW(h) > 0 {
                     SetWindowTextW(h, wide("").as_ptr());
+                } else if is_trash() {
+                    set_trash(false); // Esc on an empty search: back to the notes
                 }
                 return 0;
             }
@@ -760,6 +959,28 @@ fn metrics(dpi: u32) -> RowMetrics {
 
 fn row_h(it: &Item, m: &RowMetrics) -> i32 {
     m.pad_y2 + m.title_line + if it.preview.is_empty() { 0 } else { m.prev_line }
+}
+
+/// The 복원 and 영구 삭제 buttons at the right end of a trash row (title line).
+fn row_buttons(row: &RECT, m: &RowMetrics, dpi: u32) -> [RECT; 2] {
+    let t = px(g::TOOL, dpi);
+    let y = row.top + m.pad_y + (m.title_line - t) / 2;
+    let right = row.right - m.pad_x + px(4.0, dpi);
+    let purge = rect(right - t, y, right, y + t);
+    let restore = rect(purge.left - px(2.0, dpi) - t, y, purge.left - px(2.0, dpi), y + t);
+    [restore, purge]
+}
+
+/// "n일 후 삭제" — what is left of the 30 days.
+pub fn left_in_trash(deleted_at: u64) -> String {
+    let keep = crate::store::TRASH_KEEP_MS as u64;
+    let left = (deleted_at + keep).saturating_sub(app::now_ms());
+    let days = left.div_ceil(86_400_000);
+    if days <= 1 {
+        "오늘 삭제".into()
+    } else {
+        format!("{days}일 후 삭제")
+    }
 }
 
 fn content_h(r: &Rows, dpi: u32) -> i32 {
@@ -840,7 +1061,11 @@ fn paint_rows(h: HWND) {
     gfx::paint_buffered(h, |dc, w, hh| unsafe {
         gfx::fill(dc, &rect(0, 0, w, hh), p.paper);
         if r.items.is_empty() {
-            let msg = if r.total == 0 { "메모가 없어요" } else { "찾는 메모가 없어요" };
+            let msg = if r.total == 0 {
+                if r.trash { "휴지통이 비어 있어요" } else { "메모가 없어요" }
+            } else {
+                "찾는 메모가 없어요"
+            };
             let y = px(28.0, dpi);
             gfx::text(dc, &ws(msg), &rect(0, y, w, y + px(20.0, dpi)), gfx::font(FontSpec::px(130), dpi), p.muted, DT_SINGLELINE | DT_CENTER | DT_VCENTER);
             return;
@@ -863,12 +1088,14 @@ fn paint_rows(h: HWND) {
                 }
                 let y0 = top + m.pad_y;
                 let dot = px(8.0, dpi);
-                let dc_col = if it.open { PALETTE[it.color] } else { mix(PALETTE[it.color], p.paper, 0.4) };
+                let dc_col = if it.open && !r.trash { PALETTE[it.color] } else { mix(PALETTE[it.color], p.paper, 0.4) };
                 gfx::fill(dc, &rect(m.pad_x, y0 + px(6.0, dpi), m.pad_x + dot, y0 + px(6.0, dpi) + dot), dc_col);
                 let tx = m.pad_x + dot + px(10.0, dpi);
-                let when = ws(&ago(it.updated_at));
+                // the trash: days left; on the hovered / focused row, 복원 and 영구 삭제 instead
+                let buttons = r.trash && (r.hot == Some(i) || (focused && r.focus == Some(i)) || is_ctx);
+                let when = ws(&if r.trash { if buttons { String::new() } else { left_in_trash(it.deleted_at) } } else { ago(it.updated_at) });
                 let ww = gfx::text_w(dc, &when, fw);
-                let wx = w - m.pad_x - ww;
+                let wx = if buttons { row_buttons(&row, &m, dpi)[0].left - px(4.0, dpi) + px(10.0, dpi) } else { w - m.pad_x - ww };
                 let ft = if it.open { ft_open } else { ft_closed };
                 // baseline alignment of title and time (grid align-items: baseline)
                 let old = SelectObject(dc, ft);
@@ -890,6 +1117,19 @@ fn paint_rows(h: HWND) {
                 let title = if untitled { ws("제목 없음") } else { ws(it.title.trim()) };
                 gfx::text(dc, &title, &rect(x, y0, wx - px(10.0, dpi), y0 + m.title_line), if untitled { ft_closed } else { ft }, title_c, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
                 gfx::text(dc, &when, &rect(wx, baseline - w_asc, w - m.pad_x, baseline - w_asc + m.title_line), fw, p.muted, DT_SINGLELINE | DT_TOP | DT_LEFT);
+                if buttons {
+                    let [rb, pb] = row_buttons(&row, &m, dpi);
+                    let mut pt = POINT { x: 0, y: 0 };
+                    GetCursorPos(&mut pt);
+                    ScreenToClient(h, &mut pt);
+                    for (b, icon) in [(rb, Icon::Undo), (pb, Icon::Trash)] {
+                        let over = pt.x >= b.left && pt.x < b.right && pt.y >= b.top && pt.y < b.bottom && r.hot == Some(i);
+                        if over {
+                            gfx::fill(dc, &b, p.rule);
+                        }
+                        icons::draw_centered(dc, icon, &b, g::ICON, dpi, if over { p.ink } else { p.muted }, false);
+                    }
+                }
                 if !it.preview.is_empty() {
                     let py = y0 + m.title_line;
                     gfx::text(dc, &ws(&it.preview), &rect(tx, py, w - m.pad_x, py + m.prev_line), fp, p.muted, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
@@ -932,7 +1172,8 @@ unsafe extern "system" fn rows_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
         WM_MOUSEMOVE => {
             note::track(h, false);
             let hot = row_at(h, y_of(lp));
-            if hot != r.hot {
+            // the trash's buttons light up under the mouse: repaint on every move there
+            if hot != r.hot || r.trash {
                 r.hot = hot;
                 InvalidateRect(h, std::ptr::null(), 0);
             }
@@ -952,7 +1193,21 @@ unsafe extern "system" fn rows_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             if let Some(i) = row_at(h, y_of(lp)) {
                 r.focus = Some(i);
                 let id = r.items[i].id;
-                app::open_note(id, None, true);
+                if r.trash {
+                    // the trash opens nothing: its row buttons act
+                    if let Some(b) = trash_buttons_for_test(i) {
+                        let (x, y) = (x_of(lp), y_of(lp));
+                        let inr = |q: &RECT| x >= q.left && x < q.right && y >= q.top && y < q.bottom;
+                        if inr(&b[0]) {
+                            app::restore_note(id);
+                        } else if inr(&b[1]) {
+                            ask_purge(list, id);
+                        }
+                    }
+                    InvalidateRect(h, std::ptr::null(), 0);
+                } else {
+                    app::open_note(id, None, true);
+                }
             }
             0
         }
@@ -965,7 +1220,11 @@ unsafe extern "system" fn rows_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 InvalidateRect(h, std::ptr::null(), 0);
                 let mut pt = POINT { x: x_of(lp), y: y_of(lp) };
                 ClientToScreen(h, &mut pt);
-                menu::show_list_menu(list, it.locked, pt);
+                if r.trash {
+                    menu::show_trash_menu(list, pt);
+                } else {
+                    menu::show_list_menu(list, it.locked, pt);
+                }
             }
             0
         }
@@ -1013,12 +1272,18 @@ unsafe extern "system" fn rows_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 },
                 VK_RETURN => {
                     if let Some(id) = r.focus.and_then(|i| r.items.get(i)).map(|it| it.id) {
-                        app::open_note(id, None, true);
+                        if r.trash {
+                            app::restore_note(id); // Enter in the trash: 복원
+                        } else {
+                            app::open_note(id, None, true);
+                        }
                     }
                 }
                 VK_DELETE => {
                     if let Some(id) = r.focus.and_then(|i| r.items.get(i)).map(|it| it.id) {
-                        if !confirm::is_showing(list) {
+                        if r.trash {
+                            ask_purge(list, id);
+                        } else if !confirm::is_showing(list) {
                             note::request_delete(list, id);
                         }
                     }

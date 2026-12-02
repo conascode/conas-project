@@ -13,7 +13,8 @@
 //!   restored; one backup a day (VACUUM INTO), 7 kept; pictures nobody refers to for 24 h
 //!   are removed (v1.1 rule)
 //!
-//! Deleting is immediate like v1 (the soft delete of report §12.1 waits for approval).
+//! Deleting moves a note to the trash (`deleted_at` set; user decision 2026-12-02, the soft
+//! delete of report §12.1): it is kept 30 days, then removed at the next start.
 
 use rusqlite::{params, Connection, OptionalExtension};
 use std::cell::RefCell;
@@ -49,7 +50,12 @@ pub struct Row {
 
 pub enum Cmd {
     Upsert(Row),
+    /// removed for good (with its picture references)
     Delete(String),
+    /// into the trash at this time (ms): `deleted_at` set, closed
+    Trash(String, i64),
+    /// out of the trash
+    Restore(String),
     Setting(String, String),
     Window { name: String, open: bool, rect: Option<(f64, f64, f64, f64)> },
     Image { name: String, bytes: Arc<Vec<u8>> },
@@ -60,8 +66,13 @@ pub enum Cmd {
     TestSql(String),
 }
 
+/// Notes stay in the trash this long, then go at the next start.
+pub const TRASH_KEEP_MS: i64 = 30 * 24 * 3600 * 1000;
+
 pub struct Loaded {
     pub notes: Vec<Row>,
+    /// notes in the trash, with the time each was deleted (ms), newest first
+    pub trash: Vec<(Row, i64)>,
     pub settings: HashMap<String, String>,
     pub windows: HashMap<String, (bool, Option<(f64, f64, f64, f64)>)>,
     /// what happened at open (restored from a backup, …) for the user / the log
@@ -291,40 +302,49 @@ fn prepare(dir: &Path, step: impl FnOnce(&mut Connection, &Path) -> Option<Strin
     conn.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
     conn.pragma_update(None, "user_version", 1).map_err(|e| e.to_string())?;
     let step = step(&mut conn, dir);
+    // the trash keeps a note 30 days (its picture references go with it: ON DELETE CASCADE)
+    let expired = crate::app::now_ms() as i64 - TRASH_KEEP_MS;
+    let _ = conn.execute("DELETE FROM note WHERE deleted_at IS NOT NULL AND deleted_at < ?1", params![expired]);
 
+    fn row_of(r: &rusqlite::Row) -> rusqlite::Result<Row> {
+        let color: String = r.get(4)?;
+        let rect = match (r.get::<_, Option<f64>>(10)?, r.get::<_, Option<f64>>(11)?, r.get::<_, Option<f64>>(12)?, r.get::<_, Option<f64>>(13)?) {
+            (Some(x), Some(y), Some(w), Some(h)) => Some((x, y, w, h)),
+            _ => None,
+        };
+        Ok(Row {
+            id: r.get(0)?,
+            title: r.get(1)?,
+            body_text: r.get(2)?,
+            body_html: r.get(3)?,
+            color: COLORS.iter().position(|c| c.eq_ignore_ascii_case(&color)).unwrap_or(0),
+            pinned: r.get::<_, i64>(5)? != 0,
+            folded: r.get::<_, i64>(6)? != 0,
+            is_open: r.get::<_, i64>(7)? != 0,
+            locked: r.get::<_, i64>(8)? != 0,
+            maximized: r.get::<_, i64>(9)? != 0,
+            rect,
+            font_size: r.get::<_, i64>(14)?.clamp(10, 32) as u8,
+            seq: r.get(15)?,
+            created_at: r.get(16)?,
+            updated_at: r.get(17)?,
+        })
+    }
+    const COLS: &str = "id,title,body_text,body_html,color,pinned,folded,is_open,locked,maximized,x,y,w,h,font_size,seq,created_at,updated_at";
     let mut notes = Vec::new();
     {
-        let mut st = conn
-            .prepare("SELECT id,title,body_text,body_html,color,pinned,folded,is_open,locked,maximized,x,y,w,h,font_size,seq,created_at,updated_at FROM note WHERE deleted_at IS NULL ORDER BY seq")
-            .map_err(|e| e.to_string())?;
-        let rows = st
-            .query_map([], |r| {
-                let color: String = r.get(4)?;
-                let rect = match (r.get::<_, Option<f64>>(10)?, r.get::<_, Option<f64>>(11)?, r.get::<_, Option<f64>>(12)?, r.get::<_, Option<f64>>(13)?) {
-                    (Some(x), Some(y), Some(w), Some(h)) => Some((x, y, w, h)),
-                    _ => None,
-                };
-                Ok(Row {
-                    id: r.get(0)?,
-                    title: r.get(1)?,
-                    body_text: r.get(2)?,
-                    body_html: r.get(3)?,
-                    color: COLORS.iter().position(|c| c.eq_ignore_ascii_case(&color)).unwrap_or(0),
-                    pinned: r.get::<_, i64>(5)? != 0,
-                    folded: r.get::<_, i64>(6)? != 0,
-                    is_open: r.get::<_, i64>(7)? != 0,
-                    locked: r.get::<_, i64>(8)? != 0,
-                    maximized: r.get::<_, i64>(9)? != 0,
-                    rect,
-                    font_size: r.get::<_, i64>(14)?.clamp(10, 32) as u8,
-                    seq: r.get(15)?,
-                    created_at: r.get(16)?,
-                    updated_at: r.get(17)?,
-                })
-            })
-            .map_err(|e| e.to_string())?;
+        let mut st = conn.prepare(&format!("SELECT {COLS} FROM note WHERE deleted_at IS NULL ORDER BY seq")).map_err(|e| e.to_string())?;
+        let rows = st.query_map([], row_of).map_err(|e| e.to_string())?;
         for row in rows {
             notes.push(row.map_err(|e| e.to_string())?);
+        }
+    }
+    let mut trash = Vec::new();
+    {
+        let mut st = conn.prepare(&format!("SELECT {COLS},deleted_at FROM note WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC")).map_err(|e| e.to_string())?;
+        let rows = st.query_map([], |r| Ok((row_of(r)?, r.get::<_, i64>(18)?))).map_err(|e| e.to_string())?;
+        for row in rows {
+            trash.push(row.map_err(|e| e.to_string())?);
         }
     }
     let settings: HashMap<String, String> = {
@@ -346,7 +366,7 @@ fn prepare(dir: &Path, step: impl FnOnce(&mut Connection, &Path) -> Option<Strin
         it.filter_map(Result::ok).collect()
     };
 
-    Ok((conn, Loaded { notes, settings, windows, notice, step }))
+    Ok((conn, Loaded { notes, trash, settings, windows, notice, step }))
 }
 
 /// Starts the writer thread with the opened connection; this thread is the one that sends.
@@ -369,13 +389,15 @@ struct Pending {
     upserts: HashMap<String, Row>,
     order: Vec<String>,
     deletes: HashSet<String>,
+    /// into the trash (Some(time)) or out of it (None), applied after the upserts
+    trash: HashMap<String, Option<i64>>,
     settings: HashMap<String, String>,
     windows: HashMap<String, (bool, Option<(f64, f64, f64, f64)>)>,
 }
 
 impl Pending {
     fn is_empty(&self) -> bool {
-        self.images.is_empty() && self.upserts.is_empty() && self.deletes.is_empty() && self.settings.is_empty() && self.windows.is_empty()
+        self.images.is_empty() && self.upserts.is_empty() && self.deletes.is_empty() && self.trash.is_empty() && self.settings.is_empty() && self.windows.is_empty()
     }
     fn take(&mut self, c: Cmd, flushes: &mut Vec<Sender<()>>, tests: &mut Vec<String>) -> bool {
         match c {
@@ -389,7 +411,14 @@ impl Pending {
             Cmd::Delete(id) => {
                 self.upserts.remove(&id);
                 self.order.retain(|x| *x != id);
+                self.trash.remove(&id);
                 self.deletes.insert(id);
+            }
+            Cmd::Trash(id, at) => {
+                self.trash.insert(id, Some(at));
+            }
+            Cmd::Restore(id) => {
+                self.trash.insert(id, None);
             }
             Cmd::Setting(k, v) => {
                 self.settings.insert(k, v);
@@ -529,6 +558,10 @@ fn commit(conn: &mut Connection, p: &mut Pending, dir: &Path) -> Result<(), Comm
             for name in image_refs(&r.body_html) {
                 img.execute(params![r.id, name])?;
             }
+        }
+        let mut trash = tx.prepare_cached("UPDATE note SET deleted_at=?2, is_open=CASE WHEN ?2 IS NULL THEN is_open ELSE 0 END WHERE id=?1")?;
+        for (id, at) in &p.trash {
+            trash.execute(params![id, at])?;
         }
         let mut del = tx.prepare_cached("DELETE FROM note WHERE id=?1")?;
         for id in &p.deletes {
@@ -692,6 +725,12 @@ fn writer(mut conn: Connection, dir: PathBuf, rx: Receiver<Cmd>) {
 }
 
 /// The note row a test or tool reads back (`--mode p3check`).
+/// Tests: `deleted_at` of a stored note — None: no such row; Some(None): not in the trash.
+pub fn read_deleted_at(path: &Path, id: &str) -> Option<Option<i64>> {
+    let c = Connection::open(path).ok()?;
+    c.query_row("SELECT deleted_at FROM note WHERE id=?1", params![id], |r| r.get::<_, Option<i64>>(0)).ok()
+}
+
 pub fn read_row(path: &Path, id: &str) -> Option<Row> {
     let c = Connection::open(path).ok()?;
     c.query_row(

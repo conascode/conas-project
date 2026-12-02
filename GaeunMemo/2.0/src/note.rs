@@ -8,7 +8,7 @@ use crate::icons::{self, Icon};
 use crate::render::{self, Chrome, HwndTarget, RenderKind};
 use crate::theme::{self, g, mix, pal, Band, EDGE, ON_ACCENT, ON_ACCENT_SOFT, PALETTE};
 use crate::win::{px, qpc, qpc_us, wide, x_of, y_of};
-use crate::{cfg, confirm, list, menu, stats};
+use crate::{cfg, list, menu, stats};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
@@ -865,21 +865,18 @@ fn on_menu(s: &mut NoteState, act: menu::Act) {
         Act::Theme => app::set_theme(app::theme().toggled()),
         Act::List => list::open(true),
         Act::Delete => request_delete(s.hwnd, id),
-        Act::ListDelete => {}
+        Act::ListDelete | Act::ListRestore | Act::ListPurge => {}
     }
 }
 
-/// "메모 삭제": empty notes go at once; otherwise the 삭제하시겠습니까? card decides.
-pub fn request_delete(owner: HWND, id: u64) {
+/// "메모 삭제": into the trash at once (user decision 2026-12-02 — no 삭제하시겠습니까? card
+/// any more: the trash keeps it 30 days); an empty note is just removed.
+pub fn request_delete(_owner: HWND, id: u64) {
     let Some(n) = app::note(id) else { return };
     if n.locked {
         return;
     }
-    if n.is_empty() {
-        app::delete_note(id);
-    } else {
-        confirm::show(owner, id);
-    }
+    app::delete_note(id);
 }
 
 // ---------------------------------------------------------------- title rename

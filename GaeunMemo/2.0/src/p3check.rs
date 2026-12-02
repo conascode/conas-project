@@ -193,7 +193,11 @@ pub fn run(data: &str, out: &str) {
     let db = dir.join("gaeunmemo.db");
     t.check("× keeps a note with content (stored as closed)", store::read_row(&db, &app::note(keep).map(|n| n.uuid).unwrap_or_default()).is_some_and(|r| !r.is_open), String::new());
     t.check("× removes an empty note from the store", store::read_row(&db, &empty_uuid).is_none(), String::new());
-    t.check("delete removes the row", deleted && store::read_row(&db, &gone_uuid).is_none(), String::new());
+    t.check(
+        "delete moves the row to the trash (deleted_at set, closed)",
+        deleted && matches!(store::read_deleted_at(&db, &gone_uuid), Some(Some(_))) && store::read_row(&db, &gone_uuid).is_some_and(|r| !r.is_open),
+        format!("{:?}", store::read_deleted_at(&db, &gone_uuid)),
+    );
     t.check("a locked note refuses delete", refused && store::read_row(&db, &app::note(id).map(|n| n.uuid).unwrap_or_default()).is_some(), String::new());
 
     // ---- restart: everything comes back
@@ -207,6 +211,38 @@ pub fn run(data: &str, out: &str) {
     t.check("restart: typed text kept", n.as_ref().is_some_and(|n| n.text == "가나다"), format!("{:?}", n.as_ref().map(|n| n.text.clone())));
     t.check("restart: rect kept (logical px)", n.as_ref().is_some_and(|n| n.rect == Some((100.0, 120.0, 300.0, 280.0))), format!("{:?}", n.as_ref().map(|n| n.rect)));
     t.check("restart: theme light, band 제목 줄", app::theme() == crate::theme::Theme::Light && app::band() == crate::theme::Band::Full, String::new());
+    // the trash: kept over a restart; restoring and emptying are stored; 30 days and it goes
+    let trashed = app::with(|a| a.trash.iter().find(|(n, _)| n.uuid == gone_uuid).map(|(n, _)| n.id));
+    t.check("restart: the trash comes back (deleted note not in the list)", trashed.is_some() && !app::with(|a| a.notes.iter().any(|n| n.uuid == gone_uuid)), String::new());
+    if let Some(tid) = trashed {
+        app::restore_note(tid);
+    }
+    store::flush();
+    let restored = matches!(store::read_deleted_at(&db, &gone_uuid), Some(None));
+    let old = app::add("오래된 휴지통", "내용", Some(0), 0);
+    let old_uuid = app::note(old).map(|n| n.uuid).unwrap_or_default();
+    let purge = app::add("영구 삭제", "내용", Some(0), 0);
+    let purge_uuid = app::note(purge).map(|n| n.uuid).unwrap_or_default();
+    app::delete_note(old);
+    app::delete_note(purge);
+    let purge_id = app::with(|a| a.trash.iter().find(|(n, _)| n.uuid == purge_uuid).map(|(n, _)| n.id)).unwrap_or(0);
+    app::purge_note(purge_id);
+    store::flush();
+    // deleted 31 days ago
+    let month = app::now_ms() as i64 - store::TRASH_KEEP_MS - 86_400_000;
+    store::send(store::Cmd::TestSql(format!("UPDATE note SET deleted_at={month} WHERE id='{old_uuid}'")));
+    store::flush();
+    t.check(
+        "trash: restore and 영구 삭제 are stored",
+        restored && store::read_row(&db, &purge_uuid).is_none(),
+        format!("restored {restored}, purged row {:?}", store::read_row(&db, &purge_uuid).map(|r| r.title)),
+    );
+    restart(&dir);
+    t.check(
+        "trash: a note deleted 30+ days ago goes at the next start (row and picture refs)",
+        store::read_row(&db, &old_uuid).is_none() && !app::with(|a| a.trash.iter().any(|(n, _)| n.uuid == old_uuid)) && app::with(|a| a.notes.iter().any(|n| n.uuid == gone_uuid)),
+        String::new(),
+    );
     let pn = by_title("사진 메모");
     t.check("restart: picture reference kept", pn.as_ref().is_some_and(|n| n.html.contains(&pic)), String::new());
     // the picture shows again: its file is read by the decoding thread

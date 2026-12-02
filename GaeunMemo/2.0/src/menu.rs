@@ -27,6 +27,9 @@ pub enum Act {
     List,
     Delete,
     ListDelete,
+    /// trash rows: 복원 / 영구 삭제
+    ListRestore,
+    ListPurge,
 }
 
 impl Act {
@@ -40,6 +43,8 @@ impl Act {
             Act::List => 6,
             Act::Delete => 7,
             Act::ListDelete => 8,
+            Act::ListRestore => 9,
+            Act::ListPurge => 10,
             Act::Color(i) => 100 + i,
         }
     }
@@ -53,6 +58,8 @@ impl Act {
             6 => Act::List,
             7 => Act::Delete,
             8 => Act::ListDelete,
+            9 => Act::ListRestore,
+            10 => Act::ListPurge,
             c => Act::Color(c.saturating_sub(100).min(5)),
         }
     }
@@ -240,6 +247,19 @@ pub fn reposition_note_menu(h: HWND, note: HWND) {
 /// Right-click menu of a list row: "메모 삭제" (or a disabled "잠긴 메모예요").
 pub fn show_list_menu(list: HWND, locked: bool, at: POINT) -> HWND {
     let rows = vec![Row::Item { act: Act::ListDelete, label: if locked { "잠긴 메모예요" } else { "메모 삭제" }.into(), value: None, disabled: locked }];
+    show_rows_at(list, rows, at)
+}
+
+/// Right-click menu of a trash row: 복원 / 영구 삭제.
+pub fn show_trash_menu(list: HWND, at: POINT) -> HWND {
+    let rows = vec![
+        Row::Item { act: Act::ListRestore, label: "복원".into(), value: None, disabled: false },
+        Row::Item { act: Act::ListPurge, label: "영구 삭제".into(), value: None, disabled: false },
+    ];
+    show_rows_at(list, rows, at)
+}
+
+fn show_rows_at(list: HWND, rows: Vec<Row>, at: POINT) -> HWND {
     let h = create(list, rows, 120.0, true);
     unsafe {
         let dpi = GetDpiForWindow(list);

@@ -237,28 +237,35 @@ pub fn run(out: &str) {
     app::delete_note(c2);
     t.check("new notes rotate through the 6 colours", k2 == (k1 + 1) % 6, format!("{k1} → {k2}"));
 
-    // ---- delete flow (F-11)
-    note::request_delete(h, id);
+    // ---- delete flow (F-11; since 2026-12-02 into the trash without the card)
+    // the card itself (still used by the trash): Esc keeps, Tab → 삭제 + Enter deletes
+    confirm::show(h, id);
     pump();
-    t.check("삭제 on a note with content shows the card", confirm::is_showing(h), String::new());
+    t.check("the 삭제하시겠습니까? card shows", confirm::is_showing(h), String::new());
     let card = unsafe { FindWindowExW(h, std::ptr::null_mut(), crate::win::wide("GM_Confirm").as_ptr(), std::ptr::null()) };
     unsafe { SendMessageW(card, WM_KEYDOWN, VK_ESCAPE as usize, 0) };
     pump();
     t.check("Esc = 유지 (note kept, card gone)", app::note(id).is_some() && !confirm::is_showing(h), String::new());
-    note::request_delete(h, id);
-    let card = unsafe { FindWindowExW(h, std::ptr::null_mut(), crate::win::wide("GM_Confirm").as_ptr(), std::ptr::null()) };
+    let other = app::add("카드로 지우기", "내용", None, 0);
+    app::open_note(other, Some((-15000, -14000)), false);
+    let oh = app::window_of(other).unwrap();
+    confirm::show(oh, other);
+    let card = unsafe { FindWindowExW(oh, std::ptr::null_mut(), crate::win::wide("GM_Confirm").as_ptr(), std::ptr::null()) };
     unsafe {
         SendMessageW(card, WM_KEYDOWN, VK_TAB as usize, 0);
         SendMessageW(card, WM_KEYDOWN, VK_RETURN as usize, 0);
     }
     pump();
-    t.check("Tab → 삭제, Enter deletes the note", app::note(id).is_none() && unsafe { IsWindow(h) } == 0, String::new());
+    t.check("Tab → 삭제, Enter: the note goes (to the trash)", app::note(other).is_none() && app::in_trash(other) && unsafe { IsWindow(oh) } == 0, String::new());
+    note::request_delete(h, id);
+    pump();
+    t.check("메모 삭제 on a note with content: into the trash at once, no card", app::note(id).is_none() && app::in_trash(id) && unsafe { IsWindow(h) } == 0, String::new());
     let empty = app::add("", "", None, 0);
     app::open_note(empty, Some((-15000, -14000)), false);
     let eh = app::window_of(empty).unwrap();
     note::request_delete(eh, empty);
     pump();
-    t.check("empty note is deleted without the card", app::note(empty).is_none(), String::new());
+    t.check("an empty note is removed, not kept in the trash", app::note(empty).is_none() && !app::in_trash(empty), String::new());
     let keep = app::add("남는 메모", "내용", None, 0);
     app::open_note(keep, Some((-15000, -14000)), false);
     app::close_note(keep);
@@ -296,6 +303,7 @@ pub fn run(out: &str) {
     enter_check(&mut t);
     click_below_check(&mut t);
     placeholder_check(&mut t);
+    trash_check(&mut t);
     pic_resize_check(&mut t);
     tall_picture_and_close_size_check(&mut t);
 
@@ -762,4 +770,114 @@ fn mid_grab(body: HWND) {
     let note = unsafe { GetParent(body) };
     let (w, _, img) = crate::visual::grab(note);
     MID_GRABS.with(|m| m.borrow_mut().push((w, img)));
+}
+
+/// The trash in the list window (user request 2026-12-02): the 휴지통 tool shows it; a row's
+/// 복원 puts the note back; 영구 삭제 and 비우기 ask first; ← goes back; 30 days and it goes.
+fn trash_check(t: &mut T) {
+    list::open(false);
+    pump();
+    let lh = list::hwnd();
+    // start from an empty trash
+    app::with(|a| a.trash.clear());
+    let a_id = app::add("휴지통 A", "첫째", Some(0), 0);
+    let b_id = app::add("휴지통 B", "둘째", Some(1), 0);
+    app::delete_note(a_id);
+    app::delete_note(b_id);
+    let lp = |x: i32, y: i32| ((y as u32) << 16 | (x as u32 & 0xFFFF)) as isize;
+    let click_tool = |tool: list::Tool| {
+        if let Some((_, r)) = list::tools_for_test().into_iter().find(|(k, _)| *k == tool) {
+            let (x, y) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+            unsafe {
+                SendMessageW(lh, WM_LBUTTONDOWN, 1, lp(x, y));
+                SendMessageW(lh, WM_LBUTTONUP, 0, lp(x, y));
+            }
+            pump();
+            true
+        } else {
+            false
+        }
+    };
+    let kinds = |v: Vec<(list::Tool, RECT)>| v.into_iter().map(|(k, _)| k).collect::<Vec<_>>();
+    let list_tools = kinds(list::tools_for_test());
+    let opened = click_tool(list::Tool::Trash) && list::is_trash();
+    let trash_tools = kinds(list::tools_for_test());
+    let (rows, items) = list::rows_for_test();
+    let titles: Vec<String> = items.iter().map(|i| i.title.clone()).collect();
+    t.check(
+        "list bar: 휴지통 left of + and ×; it shows the trash (newest deletion first) with ← and 비우기",
+        list_tools == [list::Tool::Trash, list::Tool::New, list::Tool::Close] && opened && trash_tools == [list::Tool::Back, list::Tool::Empty, list::Tool::Close] && titles == ["휴지통 B", "휴지통 A"],
+        format!("{list_tools:?} → {trash_tools:?}, rows {titles:?}"),
+    );
+    t.check("trash rows: 30일 후 삭제 for a note deleted now", items.first().is_some_and(|i| list::left_in_trash(i.deleted_at) == "30일 후 삭제"), items.first().map(|i| list::left_in_trash(i.deleted_at)).unwrap_or_default());
+    // 복원 on row A (its button, under the mouse)
+    let ia = items.iter().position(|i| i.id == a_id).unwrap_or(0);
+    if let Some([restore, _]) = list::trash_buttons_for_test(ia) {
+        let (x, y) = ((restore.left + restore.right) / 2, (restore.top + restore.bottom) / 2);
+        unsafe {
+            SendMessageW(rows, WM_MOUSEMOVE, 0, lp(x, y));
+            SendMessageW(rows, WM_LBUTTONDOWN, 1, lp(x, y));
+            SendMessageW(rows, WM_LBUTTONUP, 0, lp(x, y));
+        }
+        pump();
+    }
+    t.check("복원: back in the list (closed), out of the trash", app::note(a_id).is_some_and(|n| !n.open && n.title == "휴지통 A") && !app::in_trash(a_id), String::new());
+    // 영구 삭제 on row B: the card asks; Esc keeps it, Tab + Enter removes it
+    let (_, items) = list::rows_for_test();
+    let ib = items.iter().position(|i| i.id == b_id).unwrap_or(0);
+    let purge_click = || {
+        if let Some([_, purge]) = list::trash_buttons_for_test(ib) {
+            let (x, y) = ((purge.left + purge.right) / 2, (purge.top + purge.bottom) / 2);
+            unsafe {
+                SendMessageW(rows, WM_MOUSEMOVE, 0, lp(x, y));
+                SendMessageW(rows, WM_LBUTTONDOWN, 1, lp(x, y));
+                SendMessageW(rows, WM_LBUTTONUP, 0, lp(x, y));
+            }
+            pump();
+        }
+    };
+    let card = || unsafe { FindWindowExW(lh, std::ptr::null_mut(), crate::win::wide("GM_Confirm").as_ptr(), std::ptr::null()) };
+    purge_click();
+    let asked = confirm::is_showing(lh);
+    unsafe { SendMessageW(card(), WM_KEYDOWN, VK_ESCAPE as usize, 0) };
+    pump();
+    let kept = app::in_trash(b_id);
+    purge_click();
+    unsafe {
+        SendMessageW(card(), WM_KEYDOWN, VK_TAB as usize, 0);
+        SendMessageW(card(), WM_KEYDOWN, VK_RETURN as usize, 0);
+    }
+    pump();
+    t.check("영구 삭제 asks first (Esc keeps it); 삭제 removes it for good", asked && kept && !app::in_trash(b_id) && app::note(b_id).is_none(), format!("asked {asked}, kept after Esc {kept}"));
+    // 비우기
+    let c_id = app::add("휴지통 C", "셋째", Some(2), 0);
+    let d_id = app::add("휴지통 D", "넷째", Some(3), 0);
+    app::delete_note(c_id);
+    app::delete_note(d_id);
+    click_tool(list::Tool::Empty);
+    let asked = confirm::is_showing(lh);
+    unsafe {
+        SendMessageW(card(), WM_KEYDOWN, VK_TAB as usize, 0);
+        SendMessageW(card(), WM_KEYDOWN, VK_RETURN as usize, 0);
+    }
+    pump();
+    let (_, left) = list::rows_for_test();
+    t.check("비우기 asks, then the trash is empty", asked && !app::in_trash(c_id) && !app::in_trash(d_id) && left.is_empty() && app::with(|a| a.trash.is_empty()), format!("asked {asked}, {} rows left", left.len()));
+    // 30 days: a note deleted 31 days ago goes when the trash is shown
+    let e_id = app::add("오래된 메모", "다섯째", Some(4), 0);
+    app::delete_note(e_id);
+    app::with(|a| {
+        if let Some(e) = a.trash.iter_mut().find(|(n, _)| n.id == e_id) {
+            e.1 = app::now_ms().saturating_sub(crate::store::TRASH_KEEP_MS as u64 + 86_400_000);
+        }
+    });
+    click_tool(list::Tool::Back);
+    let back = !list::is_trash();
+    click_tool(list::Tool::Trash);
+    t.check("← goes back to the notes; a note deleted 31 days ago is gone from the trash", back && !app::in_trash(e_id), String::new());
+    click_tool(list::Tool::Back);
+    app::delete_note(a_id);
+    app::with(|a| a.trash.clear());
+    list::close();
+    pump();
 }

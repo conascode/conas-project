@@ -65,6 +65,8 @@ impl Note {
 
 pub struct App {
     pub notes: Vec<Note>,
+    /// deleted notes and when (ms), kept 30 days (store::TRASH_KEEP_MS)
+    pub trash: Vec<(Note, u64)>,
     pub theme: Theme,
     pub band: Band,
     pub next_color: usize,
@@ -76,6 +78,7 @@ pub struct App {
 thread_local! {
     static APP: RefCell<App> = RefCell::new(App {
         notes: Vec::new(),
+        trash: Vec::new(),
         theme: Theme::Dark,
         band: Band::Thin,
         next_color: 0,
@@ -178,30 +181,42 @@ pub fn add(title: &str, text: &str, color: Option<usize>, age_ms: u64) -> u64 {
 
 /// The notes, settings and window states the store loaded (start).
 pub fn load(l: store::Loaded) {
+    fn note_of(id: u64, r: store::Row) -> Note {
+        Note {
+            id,
+            uuid: r.id,
+            title: r.title,
+            text: r.body_text,
+            html: r.body_html,
+            color: r.color.min(PALETTE.len() - 1),
+            pinned: r.pinned,
+            folded: r.folded,
+            open: r.is_open,
+            locked: r.locked,
+            maximized: r.maximized,
+            rect: r.rect,
+            font_size: r.font_size,
+            created_at: r.created_at.max(0) as u64,
+            updated_at: r.updated_at.max(0) as u64,
+            seq: r.seq.max(0) as u64,
+        }
+    }
     with(|a| {
         a.notes.clear();
+        a.trash.clear();
         for r in l.notes {
             let id = a.next_id;
             a.next_id += 1;
             a.next_seq = a.next_seq.max(r.seq.max(0) as u64 + 1);
-            a.notes.push(Note {
-                id,
-                uuid: r.id,
-                title: r.title,
-                text: r.body_text,
-                html: r.body_html,
-                color: r.color.min(PALETTE.len() - 1),
-                pinned: r.pinned,
-                folded: r.folded,
-                open: r.is_open,
-                locked: r.locked,
-                maximized: r.maximized,
-                rect: r.rect,
-                font_size: r.font_size,
-                created_at: r.created_at.max(0) as u64,
-                updated_at: r.updated_at.max(0) as u64,
-                seq: r.seq.max(0) as u64,
-            });
+            a.notes.push(note_of(id, r));
+        }
+        for (r, at) in l.trash {
+            let id = a.next_id;
+            a.next_id += 1;
+            a.next_seq = a.next_seq.max(r.seq.max(0) as u64 + 1);
+            let mut n = note_of(id, r);
+            n.open = false;
+            a.trash.push((n, at.max(0) as u64));
         }
         a.theme = if l.settings.get("theme").map(String::as_str) == Some("light") { Theme::Light } else { Theme::Dark };
         a.band = match l.settings.get("band").map(String::as_str) {
@@ -272,24 +287,85 @@ pub fn close_note(id: u64) {
     list::refresh();
 }
 
-/// Deletes after the caller has confirmed (or the note was empty). Locked notes refuse.
+/// "메모 삭제": the note goes to the trash at once (no question — it can be restored for 30
+/// days; user decision 2026-12-02). An empty note is simply removed. Locked notes refuse.
 pub fn delete_note(id: u64) -> bool {
     let Some(n) = note(id) else { return false };
     if n.locked {
         return false;
     }
+    let now = now_ms();
     let h = with(|a| {
         a.notes.retain(|x| x.id != id);
+        if !n.is_empty() {
+            let mut t = n.clone();
+            t.open = false;
+            a.trash.insert(0, (t, now));
+        }
         a.windows.get(&id).copied()
     });
     if store::active() {
-        store::send(Cmd::Delete(n.uuid));
+        store::send(if n.is_empty() { Cmd::Delete(n.uuid) } else { Cmd::Trash(n.uuid, now as i64) });
     }
     if let Some(h) = h {
         unsafe { DestroyWindow(h) };
     }
     list::refresh();
     true
+}
+
+/// Is note `id` in the trash?
+pub fn in_trash(id: u64) -> bool {
+    with(|a| a.trash.iter().any(|(n, _)| n.id == id))
+}
+
+/// 복원: back into the list (closed), as it was.
+pub fn restore_note(id: u64) -> bool {
+    let Some(n) = with(|a| a.trash.iter().position(|(n, _)| n.id == id).map(|k| a.trash.remove(k).0)) else { return false };
+    let uuid = n.uuid.clone();
+    with(|a| a.notes.push(n));
+    if store::active() {
+        store::send(Cmd::Restore(uuid));
+    }
+    list::refresh();
+    true
+}
+
+/// 영구 삭제 of one note in the trash (after the caller confirmed).
+pub fn purge_note(id: u64) -> bool {
+    let Some(n) = with(|a| a.trash.iter().position(|(n, _)| n.id == id).map(|k| a.trash.remove(k).0)) else { return false };
+    if store::active() {
+        store::send(Cmd::Delete(n.uuid));
+    }
+    list::refresh();
+    true
+}
+
+/// 휴지통 비우기 (after the caller confirmed). Returns how many notes went.
+pub fn empty_trash() -> usize {
+    let gone = with(|a| std::mem::take(&mut a.trash));
+    if store::active() {
+        for (n, _) in &gone {
+            store::send(Cmd::Delete(n.uuid.clone()));
+        }
+    }
+    list::refresh();
+    gone.len()
+}
+
+/// Notes deleted more than 30 days ago go for good (also while the app stays running).
+pub fn purge_expired() {
+    let limit = now_ms().saturating_sub(store::TRASH_KEEP_MS as u64);
+    let gone: Vec<Note> = with(|a| {
+        let (old, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut a.trash).into_iter().partition(|(_, at)| *at < limit);
+        a.trash = keep;
+        old.into_iter().map(|(n, _)| n).collect()
+    });
+    if store::active() {
+        for n in gone {
+            store::send(Cmd::Delete(n.uuid));
+        }
+    }
 }
 
 /// The normal window rectangle of a note, in logical px (moves and resizes, F-27).

@@ -21,6 +21,9 @@ const CLASS: &str = "GM_Confirm";
 struct State {
     owner: HWND,
     id: u64,
+    /// the question and the action button (삭제하시겠습니까? / 삭제 by default)
+    question: &'static str,
+    action: &'static str,
     snapshot: HBITMAP,
     focus: usize, // 0 = 유지, 1 = 삭제
     keyboard: bool,
@@ -75,12 +78,18 @@ fn scrim_snapshot(owner: HWND, w: i32, h: i32) -> HBITMAP {
 }
 
 pub fn show(owner: HWND, id: u64) -> HWND {
+    show_with(owner, id, "삭제하시겠습니까?", "삭제")
+}
+
+/// The card with another question / action word (the trash: 영구 삭제, 비우기). The answer
+/// comes back as WM_APP_CONFIRM (wParam 1 = the action, lParam = `id`).
+pub fn show_with(owner: HWND, id: u64, question: &'static str, action: &'static str) -> HWND {
     register();
     unsafe {
         let mut rc = rect(0, 0, 0, 0);
         GetClientRect(owner, &mut rc);
         let snapshot = scrim_snapshot(owner, rc.right, rc.bottom);
-        let s = Box::new(State { owner, id, snapshot, focus: 0, keyboard: false, hot: None, down: None });
+        let s = Box::new(State { owner, id, question, action, snapshot, focus: 0, keyboard: false, hot: None, down: None });
         let h = CreateWindowExW(0, wide(CLASS).as_ptr(), std::ptr::null(), WS_CHILD | WS_CLIPSIBLINGS, 0, 0, rc.right, rc.bottom, owner, std::ptr::null_mut(), GetModuleHandleW(std::ptr::null()), std::ptr::null());
         SetWindowLongPtrW(h, GWLP_USERDATA, Box::into_raw(s) as isize);
         SetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE);
@@ -103,6 +112,7 @@ struct Lay {
 }
 
 fn lay(h: HWND, dc: HDC) -> Lay {
+    let action = unsafe { st(h) }.map(|s| s.action).unwrap_or("삭제");
     let dpi = unsafe { GetDpiForWindow(h) };
     let mut rc = rect(0, 0, 0, 0);
     unsafe { GetClientRect(h, &mut rc) };
@@ -117,7 +127,7 @@ fn lay(h: HWND, dc: HDC) -> Lay {
     let bf = gfx::font(FontSpec::px(125), dpi);
     let bfb = gfx::font(FontSpec::bold(125), dpi);
     let kw = gfx::text_w(dc, &ws("유지"), bf) + 2 * pad;
-    let dw = gfx::text_w(dc, &ws("삭제"), bfb) + 2 * pad;
+    let dw = gfx::text_w(dc, &ws(action), bfb) + 2 * pad;
     let by = card.bottom - px(10.0, dpi) - btn_h;
     let del = rect(card.right - pad - dw, by, card.right - pad, by + btn_h);
     let keep = rect(del.left - px(6.0, dpi) - kw, by, del.left - px(6.0, dpi), by + btn_h);
@@ -138,7 +148,7 @@ fn paint(h: HWND) {
         let l = lay(h, dc);
         gfx::fill(dc, &l.card, p.paper);
         gfx::frame(dc, &l.card, EDGE);
-        gfx::text(dc, &ws("삭제하시겠습니까?"), &l.text, gfx::font(FontSpec::px(130), dpi), p.ink, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+        gfx::text(dc, &ws(s.question), &l.text, gfx::font(FontSpec::px(130), dpi), p.ink, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
         // 유지: 1 px rule border; 삭제: strong fill, bold
         let keep_bg = if s.hot == Some(0) { if s.down == Some(0) { p.rule } else { p.paper3 } } else { p.paper };
         gfx::fill(dc, &l.keep, keep_bg);
@@ -146,7 +156,7 @@ fn paint(h: HWND) {
         gfx::text(dc, &ws("유지"), &l.keep, gfx::font(FontSpec::px(125), dpi), p.ink, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
         let del_bg = if s.hot == Some(1) { mix(p.strong, p.paper, 0.85) } else { p.strong };
         gfx::fill(dc, &l.del, del_bg);
-        gfx::text(dc, &ws("삭제"), &l.del, gfx::font(FontSpec::bold(125), dpi), p.on_strong, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+        gfx::text(dc, &ws(s.action), &l.del, gfx::font(FontSpec::bold(125), dpi), p.on_strong, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
         if s.keyboard {
             let r = if s.focus == 0 { l.keep } else { l.del };
             let o = px(2.0, dpi);

@@ -245,7 +245,8 @@ pub fn shots(cases_path: &str, outdir: &str, only: &str) {
                 note::open_menu(s);
             }
             if has("confirm") {
-                note::request_delete(h, id);
+                // the card itself (a note's 삭제 goes to the trash without it since 2026-12-02)
+                crate::confirm::show(h, id);
             }
             if has("rename") {
                 unsafe { SendMessageW(h, WM_APP_MENU, Act::Rename.code(), 0) };
